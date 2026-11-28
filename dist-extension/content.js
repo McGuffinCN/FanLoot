@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FanLoot | 全能赞助平台下载器
 // @namespace    https://guff.in/
-// @version      1.5.2
+// @version      1.7.7
 // @description  批量下载 Fantia / pixivFANBOX / Patreon / Pawchive 作者投稿中的图片、视频、音频、附件与正文网盘链接；支持日期范围、订阅方案、合集筛选、文件类型筛选与自定义文件名规则。
 // @author       McGuffin
 // @match        https://fantia.jp/*
@@ -12,12 +12,13 @@
 // @match        https://patreon.com/*
 // @match        https://pawchive.pw/*
 // @match        https://*.pawchive.pw/*
-// @icon         https://files.seeusercontent.com/2026/10/24/1Tmq/icon128.png
+// @icon         https://files.seeusercontent.com/2026/11/28/eM0v/icon128.png
 // @grant        GM_download
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
+// @grant        GM_info
 // @grant        GM_xmlhttpRequest
 // @connect      fantia.jp
 // @connect      c.fantia.jp
@@ -87,11 +88,12 @@
 
   const UI_LANG = detectUiLang();
   const IS_EN = UI_LANG === 'en';
+  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.7';
 
   const I18N = {
     zh: {
       type_image: '图片', type_video: '视频', type_audio: '音频', type_file: '附件', type_cover: '封面', type_text: '正文', type_link: '链接',
-      var_user: '作者名称', var_date: '投稿日期', var_title: '投稿标题', var_post_id: '投稿 ID', var_index: '投稿内序号', var_name: '原文件名', var_plan: '订阅方案', var_price: '方案月费', var_type: '文件类型', var_fanclub: '粉丝团名称', var_fanclub_id: '粉丝团 ID', var_year: '年', var_month: '月', var_day: '日', var_time: '时间 HH-mm', var_content_title: '内容区块标题', var_content_id: '内容区块 ID', var_page: '区块内序号', var_tags: '标签', var_ext: '扩展名',
+      var_user: '作者名称', var_date: '投稿日期', var_title: '投稿标题', var_post_id: '投稿 ID', var_index: '投稿内序号', var_name: '原文件名', var_plan: '订阅方案', var_price: '方案月费', var_type: '文件类型', var_fanclub: '粉丝团名称', var_fanclub_id: '粉丝团 ID', var_year: '年', var_month: '月', var_day: '日', var_time: '时间 HH-mm', var_content_title: '内容区块标题', var_content_id: '内容区块 ID', var_page: '区块内序号', var_tags: '标签', var_ext: '扩展名', var_zip: '压缩包标记',
       public: '公开', free: '免费', plan_n: '方案 {id}', fee_above: '{fee}円以上', fee_jpy: '{fee}円', all_paid_patrons: '所有付费赞助者', patron_content: '赞助内容', rule_n: '规则 {id}', free_plan_chip: '公开内容（无方案限制）', free_content: '公开内容', collection_none: '未合集', collection_n: '合集 {id}', untitled: '无标题',
       cloud_generic: '网盘', baidu: '百度网盘', aliyun: '阿里云盘', lanzou: '蓝奏云', pan123: '123云盘', pan115: '115网盘', ctfile: '城通网盘', cloud189: '天翼云盘',
       unresolved_pending: '卡片链接待解析', unresolved_failed: '未能提取链接', unresolved_card_type: '卡片类型无法提取链接',
@@ -104,11 +106,12 @@
       label_collections: '限定合集', collections_all: '全选合集', collections_none: '全不选', hint_collections: '可按合集筛选投稿；未归入任何合集的投稿对应“未合集”。',
       label_types: '文件类型', label_delay: '请求间隔', hint_delay: '毫秒。作品很多时建议 600 以上，降低被限流概率。',
       btn_crawl: '开始抓取', btn_crawl_stop: '停止抓取', btn_next: '下一步',
-      label_template: '文件名规则', label_template_small: '用 / 建文件夹', hint_template: '点击变量可插入到光标处。未使用 {ext} 时会自动补扩展名；路径相对于浏览器默认下载目录。',
+      label_template: '文件名规则', label_template_small: '用 / 建文件夹', hint_template: '点击变量可插入到光标处；未使用 {ext} 时会自动补扩展名；使用 {.zip}/ 生成压缩包。', warning_multiple_zip: '一个命名规则只能使用一个 {.zip}/；第二个标记不会生效。',
       label_date_format: '日期格式', label_date_format_small: '用于 {date}', hint_date_format: '可用 YYYY、YY、MM、DD、HH、mm、ss，例如 YYYYMMDD 或 YYYY-MM-DD_HH-mm。',
-      label_preview: '命名预览', label_dl_settings: '下载设置', concurrent: '同时下载', skip_downloaded: '跳过已下载过的文件',
+      label_preview: '命名预览', label_dl_settings: '下载设置', concurrent: '同时下载', skip_downloaded: '跳过已下载过的文件', download_mode: '下载方式', download_mode_file: '逐文件下载', download_mode_post: '按帖子打包', download_mode_all: '全部打包', label_template_archive: '压缩包命名规则', inner_template: '包内文件名规则',
       btn_download: '开始下载', btn_pause: '暂停', btn_resume: '继续', btn_stop: '停止', btn_retry: '重试失败', btn_clear_history: '清除记录', dl_not_started: '尚未开始下载',
       label_export: '导出', btn_copy: '复制当前筛选结果的链接', hint_copy: '每行格式：URL + Tab + 预计保存路径。Fantia / Fanbox / Patreon / Pawchive 的直链都可能有时效，Fantia / Fanbox / Patreon 通常还需要保持登录状态。',
+      github: 'GitHub 项目地址',
       label_history: '下载记录', hint_history: '记录用于“跳过已下载过的文件”，按 投稿 ID + 文件 ID 识别。', label_tips: '使用提示',
       tip1: '推荐 <b>Tampermonkey</b>。如需按文件夹保存，请在 Tampermonkey 设置的“下载 BETA”中选择 <b>浏览器 API</b>。',
       tip2: '视频或压缩包下载失败并提示白名单时，请在“下载 BETA → 白名单扩展名”中添加对应扩展名，或使用 <b>/.*/</b>。',
@@ -117,11 +120,11 @@
       tip5: 'Fantia / Fanbox / Patreon 的下载链接常有时效，失败较多时请重新抓取；Pawchive 多为站点直链，一般更稳定。',
       tip6: 'Patreon 支持按订阅方案与合集筛选；Fanbox / Fantia 主要按订阅方案筛选；Pawchive 无方案概念，按页面可见内容抓取。',
       tip7: '正文/卡片里的网盘链接可汇总导出。Fanbox 与 Pawchive 的 iframely 卡片会尽量自动还原为真实网盘地址。',
-      status_ready: '准备就绪', empty_crawling: '正在抓取…', empty_idle: '设置筛选条件后点击“开始抓取”。',
+      status_ready: '准备就绪', empty_crawling: '正在抓取…', empty_idle: '设置筛选条件后点击“开始抓取”。', crawl_progress: '抓取进度：{done}/{total}',
       summary_posts: '投稿 / 已读取 {n}', summary_files: '待下载文件', summary_size: '已知大小',
-      notice_locked: '有 {n} 个所选方案的内容区块尚未解锁，已跳过。', notice_stream: '有 {n} 个内容只有在线播放，没有下载地址。', notice_links: '已提取 {n} 条网盘链接，将汇总到一个文本文件。',
+      notice_locked: '有 {n} 个所选方案的内容区块尚未解锁，已跳过。', notice_stream: '有 {n} 个内容只有在线播放，没有下载地址。', notice_links: '已提取 {n} 条网盘链接，将按投稿分别保存。',
       preview_sample: '示例', preview_sample_hint: '抓取后将显示真实文件名', preview_more: '另有 {n} 个文件',
-      progress_meta: '完成 {done} · 失败 {failed} · 跳过 {skipped} · 等待 {queued}', progress_paused: ' · 已暂停', waiting_response: '等待响应',
+      progress_meta: '完成 {done} · 失败 {failed} · 跳过 {skipped} · 等待 {queued}', archive_progress_files: '已打包 {done}/{total} 个文件', progress_paused: ' · 已暂停', waiting_response: '等待响应',
       status_paused: '已暂停', status_downloading: '下载中', history_count: '已记录 {n} 个文件',
       identifying: '正在识别目标…', recognized: '已识别：{site} · {name}（{id}）', collections_count: ' · {n} 个合集', owner_sub: '{site} · {name} · {plans} 个订阅方案{collections}',
       reading_plans: '正在读取订阅方案…', paw_no_plans: 'Pawchive 无订阅方案筛选', reading_collections: '正在读取合集…', no_collections: '未找到合集（可打开作者合集页后再试）',
@@ -134,7 +137,7 @@
       msg_download_end: '下载结束：成功 {done}，失败 {failed}，跳过 {skipped}，用时 {seconds} 秒。',
       msg_download_end_fail: '下载结束，有 {n} 个失败',
       msg_download_all_done: '全部下载完成',
-      msg_download_fail_item: '下载失败：{name} — {reason}',
+      msg_download_fail_item: '下载失败：{name} — {reason}', msg_archive_start: '正在生成 {n} 个压缩包', msg_archive_fetch: '正在打包：{name}（{done}/{total}）', msg_archive_empty: '压缩包中没有可用文件',
       msg_paused: '已暂停：正在进行的文件会继续完成。',
       msg_resumed: '继续下载。',
       msg_stopped: '下载已停止。',
@@ -171,7 +174,7 @@
     },
     en: {
       type_image: 'Images', type_video: 'Videos', type_audio: 'Audio', type_file: 'Attachments', type_cover: 'Covers', type_text: 'Post text', type_link: 'Links',
-      var_user: 'Creator', var_date: 'Post date', var_title: 'Post title', var_post_id: 'Post ID', var_index: 'Index in post', var_name: 'Original filename', var_plan: 'Membership plan', var_price: 'Plan price', var_type: 'File type', var_fanclub: 'Fanclub name', var_fanclub_id: 'Fanclub ID', var_year: 'Year', var_month: 'Month', var_day: 'Day', var_time: 'Time HH-mm', var_content_title: 'Content block title', var_content_id: 'Content block ID', var_page: 'Index in block', var_tags: 'Tags', var_ext: 'Extension',
+      var_user: 'Creator', var_date: 'Post date', var_title: 'Post title', var_post_id: 'Post ID', var_index: 'Index in post', var_name: 'Original filename', var_plan: 'Membership plan', var_price: 'Plan price', var_type: 'File type', var_fanclub: 'Fanclub name', var_fanclub_id: 'Fanclub ID', var_year: 'Year', var_month: 'Month', var_day: 'Day', var_time: 'Time HH-mm', var_content_title: 'Content block title', var_content_id: 'Content block ID', var_page: 'Index in block', var_tags: 'Tags', var_ext: 'Extension', var_zip: 'Archive marker',
       public: 'Public', free: 'Free', plan_n: 'Plan {id}', fee_above: '{fee} JPY+', fee_jpy: '{fee} JPY', all_paid_patrons: 'All paid patrons', patron_content: 'Patron content', rule_n: 'Rule {id}', free_plan_chip: 'Public content (no plan limit)', free_content: 'Public content', collection_none: 'Uncollected', collection_n: 'Collection {id}', untitled: 'Untitled',
       cloud_generic: 'Cloud drive', baidu: 'Baidu Drive', aliyun: 'Aliyun Drive', lanzou: 'Lanzou Cloud', pan123: '123 Cloud', pan115: '115 Cloud', ctfile: 'CTFile', cloud189: 'Cloud189',
       unresolved_pending: 'Card link pending resolve', unresolved_failed: 'Failed to extract link', unresolved_card_type: 'Card type cannot extract link',
@@ -184,11 +187,12 @@
       label_collections: 'Collections', collections_all: 'Select all', collections_none: 'Select none', hint_collections: 'Filter posts by collection; posts outside any collection map to “Uncollected”.',
       label_types: 'File types', label_delay: 'Request interval', hint_delay: 'ms. For large libraries, use 600+ to reduce rate limiting.',
       btn_crawl: 'Start crawl', btn_crawl_stop: 'Stop crawl', btn_next: 'Next',
-      label_template: 'Filename pattern', label_template_small: 'Use / for folders', hint_template: 'Click a variable to insert it. If {ext} is omitted, the extension is added automatically. Paths are under the browser downloads folder.',
+      label_template: 'Filename pattern', label_template_small: 'Use / for folders', hint_template: 'Click a variable to insert it; if {ext} is omitted, the extension is added automatically; use {.zip}/ to create an archive.', warning_multiple_zip: 'A naming rule can use only one {.zip}/; the second marker has no effect.',
       label_date_format: 'Date format', label_date_format_small: 'For {date}', hint_date_format: 'Supports YYYY, YY, MM, DD, HH, mm, ss — e.g. YYYYMMDD or YYYY-MM-DD_HH-mm.',
-      label_preview: 'Name preview', label_dl_settings: 'Download settings', concurrent: 'Concurrent', skip_downloaded: 'Skip already downloaded files',
+      label_preview: 'Name preview', label_dl_settings: 'Download settings', concurrent: 'Concurrent', skip_downloaded: 'Skip already downloaded files', download_mode: 'Download mode', download_mode_file: 'Download files', download_mode_post: 'Archive by post', download_mode_all: 'Archive all', label_template_archive: 'Archive filename pattern', inner_template: 'Files inside archive',
       btn_download: 'Start download', btn_pause: 'Pause', btn_resume: 'Resume', btn_stop: 'Stop', btn_retry: 'Retry failed', btn_clear_history: 'Clear history', dl_not_started: 'Download has not started',
       label_export: 'Export', btn_copy: 'Copy filtered links', hint_copy: 'One line per file: URL + Tab + expected save path. Direct links may expire; Fantia / Fanbox / Patreon usually also require an active login.',
+      github: 'GitHub repository',
       label_history: 'Download history', hint_history: 'Used by “Skip already downloaded files”, keyed by post ID + file ID.', label_tips: 'Tips',
       tip1: 'Recommended: <b>Tampermonkey</b>. To keep folder structure, set Download BETA → mode to <b>Browser API</b>.',
       tip2: 'If videos/archives fail with a whitelist error, add the extension under Download BETA → Whitelisted extensions, or use <b>/.*/</b>.',
@@ -197,11 +201,11 @@
       tip5: 'Fantia / Fanbox / Patreon download URLs often expire — re-crawl if many fail. Pawchive usually has more stable direct links.',
       tip6: 'Patreon supports plan + collection filters; Fanbox / Fantia mainly use plan filters; Pawchive has no plan concept and crawls visible page content.',
       tip7: 'Cloud-drive links in post text/cards can be exported. Fanbox and Pawchive iframely cards are resolved to real URLs when possible.',
-      status_ready: 'Ready', empty_crawling: 'Crawling…', empty_idle: 'Set filters, then click “Start crawl”.',
+      status_ready: 'Ready', empty_crawling: 'Crawling…', empty_idle: 'Set filters, then click “Start crawl”.', crawl_progress: 'Crawl progress: {done}/{total}',
       summary_posts: 'Posts / read {n}', summary_files: 'Files to download', summary_size: 'Known size',
-      notice_locked: '{n} selected plan content blocks are still locked and were skipped.', notice_stream: '{n} items are stream-only with no download URL.', notice_links: 'Extracted {n} cloud links; they will be saved into one text file.',
+      notice_locked: '{n} selected plan content blocks are still locked and were skipped.', notice_stream: '{n} items are stream-only with no download URL.', notice_links: 'Extracted {n} cloud links; they will be saved separately for each post.',
       preview_sample: 'Sample', preview_sample_hint: 'Real filenames appear after crawling', preview_more: '{n} more files',
-      progress_meta: 'Done {done} · Failed {failed} · Skipped {skipped} · Queued {queued}', progress_paused: ' · paused', waiting_response: 'Waiting',
+      progress_meta: 'Done {done} · Failed {failed} · Skipped {skipped} · Queued {queued}', archive_progress_files: 'Packaged {done}/{total} files', progress_paused: ' · paused', waiting_response: 'Waiting',
       status_paused: 'Paused', status_downloading: 'Downloading', history_count: '{n} files recorded',
       identifying: 'Identifying target…', recognized: 'Recognized: {site} · {name} ({id})', collections_count: ' · {n} collections', owner_sub: '{site} · {name} · {plans} plans{collections}',
       reading_plans: 'Loading membership plans…', paw_no_plans: 'Pawchive has no plan filter', reading_collections: 'Loading collections…', no_collections: 'No collections found (open the creator collections page and retry)',
@@ -214,7 +218,7 @@
       msg_download_end: 'Download finished: {done} succeeded, {failed} failed, {skipped} skipped, {seconds}s elapsed.',
       msg_download_end_fail: 'Download finished with {n} failures',
       msg_download_all_done: 'All downloads completed',
-      msg_download_fail_item: 'Download failed: {name} — {reason}',
+      msg_download_fail_item: 'Download failed: {name} — {reason}', msg_archive_start: 'Generating {n} archive(s)', msg_archive_fetch: 'Packaging: {name} ({done}/{total})', msg_archive_empty: 'The archive has no usable files',
       msg_paused: 'Paused: in-flight files will still finish.',
       msg_resumed: 'Resuming downloads.',
       msg_stopped: 'Download stopped.',
@@ -383,6 +387,7 @@ function defaultTemplateFor(site) {
       ['{page}', t('var_page')],
       ['{tags}', t('var_tags')],
       ['{ext}', t('var_ext')],
+      ['{.zip}/', t('var_zip')],
     ];
   }
   const VARIABLES = variableDefs();
@@ -398,11 +403,16 @@ function defaultTemplateFor(site) {
     types: { image: true, video: true, audio: true, file: true, cover: false, text: false, link: true },
     excludedPlans: [],
     excludedCollections: [],
-    template: 'Fantia/{user}/{date} {title} ({post_id})/{index}_{name}',
+    template: '{user}/{date} {title}/{index}_{name}',
+    archiveTemplate: '{user}/{date} {title}',
+    innerTemplate: '{index}_{name}',
+    archiveTemplateByMode: { post: '{user}/{date} {title}', all: '{user}' },
+    innerTemplateByMode: { post: '{index}_{name}', all: '{date} {title}/{index}_{name}' },
     dateFormat: 'YYYY-MM-DD',
     concurrency: 3,
     requestDelay: 600,
     skipDownloaded: true,
+    archiveMode: 'none',
   };
 
   // ---------- Generic helpers ----------
@@ -434,6 +444,7 @@ function defaultTemplateFor(site) {
     && typeof GM_download !== 'function';
   const extStorageCache = Object.create(null);
   const extActiveDownloads = new Map();
+  const extActiveXhrs = new Map();
   let extReqSeq = 0;
 
   if (IS_EXT && chrome.runtime && chrome.runtime.onMessage) {
@@ -449,6 +460,16 @@ function defaultTemplateFor(site) {
         if (entry && typeof entry.onprogress === 'function') {
           entry.onprogress({ loaded: msg.loaded || 0, total: msg.total || 0 });
         }
+        return;
+      }
+      if (msg.type === 'FANLOOT_XHR_PROGRESS') {
+        const entry = extActiveXhrs.get(msg.requestId);
+        if (entry && typeof entry.onprogress === 'function') entry.onprogress({ loaded: msg.loaded || 0, total: msg.total || 0 });
+        return;
+      }
+      if (msg.type === 'FANLOOT_XHR_CHUNK') {
+        const entry = extActiveXhrs.get(msg.requestId);
+        if (entry && entry.chunks && msg.chunk) entry.chunks.push(new Uint8Array(msg.chunk));
         return;
       }
       if (msg.type === 'FANLOOT_DL_DONE') {
@@ -492,8 +513,12 @@ function defaultTemplateFor(site) {
       return { abort() {} };
     }
     let aborted = false;
+    const requestId = `xhr_${Date.now()}_${++extReqSeq}`;
+    const xhrEntry = { ...details, chunks: [] };
+    extActiveXhrs.set(requestId, xhrEntry);
     chrome.runtime.sendMessage({
       type: 'FANLOOT_XHR',
+      requestId,
       method: (details && details.method) || 'GET',
       url: details && details.url,
       headers: (details && details.headers) || {},
@@ -501,6 +526,7 @@ function defaultTemplateFor(site) {
       responseType: (details && details.responseType) || 'text',
     }, (res) => {
       if (aborted) return;
+      extActiveXhrs.delete(requestId);
       const lastErr = chrome.runtime && chrome.runtime.lastError;
       if (lastErr || !res || !res.ok) {
         if (res && res.status && typeof details.onload === 'function') {
@@ -511,12 +537,21 @@ function defaultTemplateFor(site) {
         return;
       }
       if (typeof details.onload === 'function') {
-        details.onload({ status: res.status || 200, responseText: res.text || '' });
+        let response = res.buffer;
+        if (details.responseType === 'arraybuffer' && xhrEntry.chunks.length) {
+          const size = xhrEntry.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+          const joined = new Uint8Array(size);
+          let offset = 0;
+          for (const chunk of xhrEntry.chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
+          response = joined.buffer;
+        }
+        details.onload({ status: res.status || 200, responseText: res.text || '', response });
       }
     });
     return {
       abort() {
         aborted = true;
+        extActiveXhrs.delete(requestId);
       },
     };
   }
@@ -532,8 +567,8 @@ function defaultTemplateFor(site) {
     chrome.runtime.sendMessage({
       type: 'FANLOOT_DOWNLOAD',
       requestId,
-      url: details.url,
-      name: details.name,
+      url: String(details.url || ''),
+      name: String(details.name || 'download'),
       saveAs: !!details.saveAs,
       conflictAction: details.conflictAction || 'uniquify',
     }, (res) => {
@@ -606,6 +641,8 @@ function defaultTemplateFor(site) {
       ...DEFAULT_SETTINGS,
       ...saved,
       types: { ...DEFAULT_SETTINGS.types, ...(saved.types || {}) },
+      archiveTemplateByMode: { ...DEFAULT_SETTINGS.archiveTemplateByMode, ...(saved.archiveTemplateByMode || {}), post: (saved.archiveTemplateByMode && saved.archiveTemplateByMode.post) || saved.archiveTemplate || DEFAULT_SETTINGS.archiveTemplateByMode.post },
+      innerTemplateByMode: { ...DEFAULT_SETTINGS.innerTemplateByMode, ...(saved.innerTemplateByMode || {}), post: (saved.innerTemplateByMode && saved.innerTemplateByMode.post) || saved.innerTemplate || DEFAULT_SETTINGS.innerTemplateByMode.post },
       excludedPlans: Array.isArray(saved.excludedPlans) ? saved.excludedPlans.map(String) : [],
       excludedCollections: Array.isArray(saved.excludedCollections) ? saved.excludedCollections.map(String) : [],
       targetsBySite,
@@ -799,6 +836,51 @@ function defaultTemplateFor(site) {
     if (!segments.length) segments.push(sanitizeSegment(item.name) || 'file');
     let path = segments.join('/');
     if (!/\{ext\}/i.test(template) && item.ext) path += `.${item.ext}`;
+    return path;
+  }
+
+  function buildTemplatePath(item, template, settings) {
+    const vars = buildVars(item, settings);
+    const rendered = String(template || '').replace(/\{([a-z_]+)\}/gi, (whole, key) => (
+      Object.prototype.hasOwnProperty.call(vars, key) ? sanitizeSegment(vars[key]) : whole
+    ));
+    return rendered.split(/[\\/]+/).map((segment) => sanitizeSegment(segment)).filter(Boolean).join('/');
+  }
+
+  function isArchiveTemplate(template = settings.template) {
+    return /\{\.zip\}\//i.test(String(template || ''));
+  }
+
+  function splitArchiveTemplate(template = settings.template) {
+    const parts = String(template || '').split(/\{\.zip\}\//i);
+    if (parts.length < 2) return null;
+    const archiveTemplate = `${parts[0]}.zip`;
+    const innerTemplate = parts.slice(1).join('{.zip}/').replace(/^[\\/]+/, '');
+    return { archiveTemplate, innerTemplate: innerTemplate || '{index}_{name}' };
+  }
+
+  function renderTemplateWarning() {
+    if (!ui) return;
+    const warning = ui.$('fdl-template-warning');
+    if (!warning) return;
+    const count = (String(settings.template || '').match(/\{\.zip\}\//gi) || []).length;
+    warning.hidden = count < 2;
+    warning.textContent = count < 2 ? '' : t('warning_multiple_zip');
+  }
+
+  function archiveScope(template = settings.template) {
+    const parts = splitArchiveTemplate(template);
+    if (!parts) return 'none';
+    return /\{(?:post_id|date|title)\}/i.test(parts.archiveTemplate) ? 'post' : 'all';
+  }
+
+  function buildInnerPath(item, settings) {
+    const archiveParts = splitArchiveTemplate(settings.template);
+    const template = archiveParts ? archiveParts.innerTemplate : '';
+    if (!template) return buildPath(item, settings);
+    let path = buildTemplatePath(item, template, settings).replace(/^\/*/, '') || sanitizeSegment(item.name) || 'file';
+    const ext = item.ext || extFromUrl(item.url || '') || '';
+    if (!/\{ext\}/i.test(template) && ext && !new RegExp(`\.${String(ext).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i').test(path)) path += `.${ext}`;
     return path;
   }
 
@@ -1929,6 +2011,7 @@ function defaultTemplateFor(site) {
     }
 
     if (!links.length && !unresolved.length) return null;
+    const linkOwner = entries && entries[0] && entries[0].meta;
 
     const lines = [IS_EN ? '# FanLoot link summary' : '# FanLoot 链接汇总', ''];
     if (links.length) {
@@ -1976,23 +2059,25 @@ function defaultTemplateFor(site) {
       plan: null,
       page: 1,
       size: 0,
-      post: {
-        id: 'links',
-        title: '链接汇总',
-        postedMs: Date.now(),
-        user: 'FanLoot',
-        fanclub: 'FanLoot',
-        fanclubId: '',
-        tags: '',
-        url: '',
-        site: PAGE_SITE,
-        creatorId: '',
+      post: linkOwner ? { ...linkOwner, id: linkOwner.id, title: linkOwner.title || '链接汇总' } : {
+        id: 'links', title: '链接汇总', postedMs: Date.now(), user: 'FanLoot', fanclub: 'FanLoot', fanclubId: '', tags: '', url: '', site: PAGE_SITE, creatorId: '',
       },
       index: 0,
       key: `links:aggregate:${stamp}`,
       linkCount: links.length,
       unresolvedCount: unresolved.length,
     };
+  }
+
+  function buildPostLinkItem(entry) {
+    const item = buildAggregateLinkItem([entry], settings);
+    if (!item) return null;
+    item.uid = `links:${entry.meta.id}`;
+    item.key = `links:${entry.meta.id}`;
+    item.name = 'links';
+    item.index = 0;
+    item.post = entry.meta;
+    return item;
   }
 
   function extractFantiaPost(post) {
@@ -2393,17 +2478,16 @@ function defaultTemplateFor(site) {
       }
       result.locked += entry.locked.filter((content) => allowPlan(content.plan)).length;
       result.streamOnly += entry.streamOnly.filter((content) => allowPlan(content.plan)).length;
-      if (count) result.posts += 1;
-    }
-
-    if (settings.types.link) {
-      const aggregate = buildAggregateLinkItem(result.matchedEntries, settings);
-      if (aggregate) {
-        result.items.push(aggregate);
-        result.linkCount = aggregate.linkCount || 0;
-        result.unresolvedLinkPosts = aggregate.unresolvedCount || 0;
-        if (!result.posts && (result.linkCount || result.unresolvedLinkPosts)) result.posts = 1;
+      if (settings.types.link) {
+        const linkItem = buildPostLinkItem(entry);
+        if (linkItem) {
+          result.items.push(linkItem);
+          result.linkCount += linkItem.linkCount || 0;
+          result.unresolvedLinkPosts += linkItem.unresolvedCount || 0;
+          count += 1;
+        }
       }
+      if (count) result.posts += 1;
     }
 
     return result;
@@ -2471,6 +2555,7 @@ function defaultTemplateFor(site) {
     collectionManual: false,
     filtered: { items: [], posts: 0, matchedPosts: 0, locked: 0, streamOnly: 0 },
     crawling: false,
+    crawlProgress: { done: 0, total: 0 },
     crawlAbort: null,
     csrfToken: '',
     pawPostHints: new Map(),
@@ -2482,6 +2567,7 @@ function defaultTemplateFor(site) {
   let targetTimer = 0;
   let previewTimer = 0;
   let progressFrame = 0;
+  let progressTimer = 0;
 
   function saveSettings() {
     clearTimeout(saveTimer);
@@ -4661,6 +4747,8 @@ function defaultTemplateFor(site) {
     const controller = new AbortController();
     state.crawlAbort = controller;
     state.crawling = true;
+    state.crawlProgress = { done: 0, total: 0 };
+    renderCrawlProgress();
     state.order = [];
     applyFilters();
     renderButtons();
@@ -4697,6 +4785,8 @@ function defaultTemplateFor(site) {
         const stopBeforeMs = fromMs == null ? null : (fromMs - DAY);
         const allCards = await listPosts(ownerId, controller.signal, (page, total) => {
           setStatus(t('msg_list_page', { page, total }));
+          state.crawlProgress.total = Math.max(state.crawlProgress.total, Number(total) || 0);
+          renderCrawlProgress();
         }, site, { stopBeforeMs });
         cards = allCards.filter((card) => {
           const published = card.publishedMs != null ? card.publishedMs : card.updatedMs;
@@ -4722,8 +4812,12 @@ function defaultTemplateFor(site) {
           }
         }
         log(`${t('msg_found_posts', { total: allCards.length })}${allCards.length !== cards.length ? t('msg_preskip', { n: allCards.length - cards.length }) : ''}`);
+        state.crawlProgress.total = cards.length;
+        renderCrawlProgress();
       }
 
+      state.crawlProgress.total = cards.length;
+      renderCrawlProgress();
       for (let i = 0; i < cards.length; i += 1) {
         if (controller.signal.aborted) break;
         const id = cards[i].id;
@@ -4731,6 +4825,8 @@ function defaultTemplateFor(site) {
         try {
           const { entry, fresh } = await getPostEntry(id, controller.signal, site);
           state.order.push(entry.meta.id);
+          state.crawlProgress.done = i + 1;
+          renderCrawlProgress();
           if (fresh && i < cards.length - 1) await sleepAbortable(settings.requestDelay, controller.signal);
           if (i % 3 === 0 || i === cards.length - 1) applyFilters();
         } catch (error) {
@@ -4748,9 +4844,12 @@ function defaultTemplateFor(site) {
       if (error.name !== 'AbortError') log(t('msg_crawl_fail', { error: error.message }), 'bad');
     } finally {
       state.crawling = false;
+      state.crawlProgress.done = state.crawlProgress.total;
+      renderCrawlProgress();
       state.crawlAbort = null;
       setStatus(state.filtered.items.length ? t('msg_ready_files', { n: state.filtered.items.length }) : t('msg_no_downloadable'));
       renderButtons();
+      if (!controller.signal.aborted && state.filtered.items.length) switchTab('download');
     }
   }
 
@@ -4779,19 +4878,23 @@ function defaultTemplateFor(site) {
       log(t('msg_no_files'), 'warn');
       return;
     }
-    const queue = all.filter((item) => !(settings.skipDownloaded && state.history.has(item.key)));
+    const mode = archiveScope(settings.template);
+    const groups = archiveGroups(all);
+    const queue = groups.map((group) => ({ ...group, item: group.members[0], members: group.members.filter((item) => !(settings.skipDownloaded && state.history.has(item.key))) }))
+      .filter((group) => group.members.length);
+    const skippedGroups = groups.length - queue.length;
     state.dl = {
       running: true,
       paused: false,
-      queue: queue.map((item) => ({ item, attempts: 0 })),
+      queue: queue.map((group) => ({ ...group, attempts: 0 })),
       active: new Map(),
       done: 0,
-      skipped: all.length - queue.length,
+      skipped: mode === 'none' ? all.length - queue.length : skippedGroups,
       failed: [],
-      total: all.length,
+      total: mode === 'none' ? all.length : groups.length,
       startedAt: Date.now(),
     };
-    log(`${t('msg_start_download', { n: queue.length })}${state.dl.skipped ? t('msg_skip_downloaded', { n: state.dl.skipped }) : ''}`);
+    log(`${mode !== 'none' ? t('msg_archive_start', { n: queue.length }) : t('msg_start_download', { n: queue.length })}${state.dl.skipped ? t('msg_skip_downloaded', { n: state.dl.skipped }) : ''}`);
     switchTab('download');
     pump();
   }
@@ -4799,12 +4902,17 @@ function defaultTemplateFor(site) {
   function pump() {
     const dl = state.dl;
     if (!dl || !dl.running) return;
+    startProgressTicker();
     if (!dl.paused) {
-      const limit = Math.min(Math.max(Number(settings.concurrency) || 1, 1), 6);
+      const limit = archiveScope(settings.template) !== 'none' ? 1 : Math.min(Math.max(Number(settings.concurrency) || 1, 1), 6);
       while (dl.active.size < limit && dl.queue.length) launch(dl.queue.shift());
     }
     if (!dl.active.size && !dl.queue.length) {
       dl.running = false;
+      if (progressTimer) {
+        clearInterval(progressTimer);
+        progressTimer = 0;
+      }
       const seconds = Math.round((Date.now() - dl.startedAt) / 1000);
       log(t('msg_download_end', { done: dl.done, failed: dl.failed.length, skipped: dl.skipped, seconds }), dl.failed.length ? 'warn' : 'ok');
       setStatus(dl.failed.length ? t('msg_download_end_fail', { n: dl.failed.length }) : t('msg_download_all_done'));
@@ -4815,6 +4923,127 @@ function defaultTemplateFor(site) {
 
   function textDataUrl(text) {
     return `data:text/plain;charset=utf-8,${encodeURIComponent(`\ufeff${text || ''}`)}`;
+  }
+
+  function requestBinary(url, onprogress) {
+    let request;
+    let rejectPromise;
+    const promise = new Promise((resolve, reject) => {
+      rejectPromise = reject;
+      request = crossOriginXhr({
+        method: 'GET', url, responseType: 'arraybuffer',
+        onprogress,
+        onload: (response) => {
+          if (response.status < 200 || response.status >= 300 || !response.response) {
+            reject(new Error(`HTTP ${response.status || 0}`));
+            return;
+          }
+          resolve(response.response);
+        },
+        onerror: (error) => reject(error || new Error('network error')),
+        ontimeout: () => reject(new Error('timeout')),
+      });
+    });
+    return { promise, abort: () => { try { request && request.abort(); } catch (_) { /* ignore */ } rejectPromise(new Error('USER_CANCELED')); } };
+  }
+
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i += 1) {
+      let value = i;
+      for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+      table[i] = value >>> 0;
+    }
+    return table;
+  })();
+
+  async function crc32(bytes) {
+    let crc = 0xffffffff;
+    const slice = 1024 * 1024;
+    for (let start = 0; start < bytes.length; start += slice) {
+      const end = Math.min(start + slice, bytes.length);
+      for (let i = start; i < end; i += 1) crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ bytes[i]) & 0xff];
+      await sleep(0);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  // Store-only ZIP keeps the implementation dependency-free and works in both runtimes.
+  async function makeZip(files) {
+    const encoder = new TextEncoder();
+    const chunks = [];
+    const central = [];
+    let offset = 0;
+    const write16 = (view, at, value) => view.setUint16(at, value, true);
+    const write32 = (view, at, value) => view.setUint32(at, value >>> 0, true);
+    for (const file of files) {
+      const name = encoder.encode(file.name);
+      const data = new Uint8Array(file.data);
+      const local = new Uint8Array(30 + name.length);
+      const lv = new DataView(local.buffer);
+      write32(lv, 0, 0x04034b50); write16(lv, 4, 20); write16(lv, 6, 0x800); write16(lv, 8, 0);
+      const checksum = await crc32(data);
+      write16(lv, 10, 0); write16(lv, 12, 0); write32(lv, 14, checksum); write32(lv, 18, data.length);
+      write32(lv, 22, data.length); write16(lv, 26, name.length); write16(lv, 28, 0); local.set(name, 30);
+      chunks.push(local, data);
+      const entry = new Uint8Array(46 + name.length);
+      const ev = new DataView(entry.buffer);
+      write32(ev, 0, 0x02014b50); write16(ev, 4, 20); write16(ev, 6, 20); write16(ev, 8, 0x800); write16(ev, 10, 0);
+      write16(ev, 12, 0); write16(ev, 14, 0); write32(ev, 16, checksum); write32(ev, 20, data.length); write32(ev, 24, data.length);
+      write16(ev, 28, name.length); write16(ev, 30, 0); write16(ev, 32, 0); write16(ev, 34, 0); write16(ev, 36, 0); write32(ev, 38, 0); write32(ev, 42, offset); entry.set(name, 46);
+      central.push(entry); offset += local.length + data.length;
+    }
+    const centralSize = central.reduce((sum, item) => sum + item.length, 0);
+    const end = new Uint8Array(22); const ev = new DataView(end.buffer);
+    write32(ev, 0, 0x06054b50); write16(ev, 8, files.length); write16(ev, 10, files.length); write32(ev, 12, centralSize); write32(ev, 16, offset);
+    return new Blob(chunks.concat(central, end), { type: 'application/zip' });
+  }
+
+  function archiveGroups(items) {
+    const template = splitArchiveTemplate(settings.template);
+    if (!template) return items.map((item) => ({ key: item.key, name: buildPath(item, settings), members: [item], item }));
+    const groups = new Map();
+    for (const item of items) {
+      const archivePath = buildTemplatePath(item, template.archiveTemplate, settings) || 'FanLoot.zip';
+      const groupKey = archivePath.toLowerCase();
+      if (!groups.has(groupKey)) groups.set(groupKey, { key: groupKey, members: [], label: archivePath });
+      groups.get(groupKey).members.push(item);
+    }
+    return Array.from(groups.values()).map((group) => ({ ...group, item: group.members[0], name: group.label }));
+  }
+
+  async function buildArchive(task, active) {
+    const files = [];
+    active.archiveBuilding = true;
+    active.archiveDone = 0;
+    active.archiveTotal = task.members.length;
+    for (let i = 0; i < task.members.length; i += 1) {
+      const item = task.members[i];
+      active.name = `${task.name} — ${i + 1}/${task.members.length}`;
+      active.currentFile = buildInnerPath(item, settings);
+      active.fileLoaded = 0;
+      active.fileTotal = item.size || 0;
+      active.fileLastAt = Date.now();
+      active.fileLastLoaded = 0;
+      log(t('msg_archive_fetch', { name: item.name || buildPath(item, settings), done: i + 1, total: task.members.length }));
+      const data = item.kind === 'text' || item.kind === 'link'
+        ? new TextEncoder().encode(`\ufeff${item.text || ''}`).buffer
+        : (await requestBinary(item.url, (event) => {
+          const now = Date.now();
+          const elapsed = Math.max(now - active.fileLastAt, 1) / 1000;
+          active.fileLoaded = event.loaded || 0;
+          active.fileTotal = event.total || active.fileTotal;
+          active.speed = Math.max(0, active.fileLoaded - active.fileLastLoaded) / elapsed;
+          active.fileLastAt = now;
+          active.fileLastLoaded = active.fileLoaded;
+        }).promise);
+      files.push({ name: buildInnerPath(item, settings), data });
+      active.archiveDone = i + 1;
+      await sleep(0);
+    }
+    if (!files.length) throw new Error(t('msg_archive_empty'));
+    await sleep(0);
+    return makeZip(files);
   }
 
   function describeDownloadError(error) {
@@ -4846,17 +5075,18 @@ function defaultTemplateFor(site) {
   function launch(task) {
     const dl = state.dl;
     const item = task.item;
-    const name = buildPath(item, settings);
-    const active = { task, name, loaded: 0, total: item.size || 0, handle: null };
+    const name = task.name || buildPath(item, settings);
+    const active = { task, name, loaded: 0, total: item.size || 0, handle: null, archiveUrl: '', archiveBuilding: archiveScope(settings.template) !== 'none', archiveDone: 0, archiveTotal: 0, currentFile: '', fileLoaded: 0, fileTotal: 0, speed: 0, lastAt: Date.now(), lastLoaded: 0 };
     dl.active.set(item.key, active);
     task.attempts += 1;
 
     const finish = (ok, error) => {
       if (state.dl !== dl || !dl.active.has(item.key)) return;
       dl.active.delete(item.key);
+      if (active.archiveUrl) { try { URL.revokeObjectURL(active.archiveUrl); } catch (_) { /* ignore */ } active.archiveUrl = ''; }
       if (ok) {
         dl.done += 1;
-        state.history.add(item.key);
+        for (const member of (task.members || [item])) state.history.add(member.key);
         saveHistory();
       } else {
       const code = error && error.error;
@@ -4872,20 +5102,38 @@ function defaultTemplateFor(site) {
     };
 
     try {
-      active.handle = startNativeDownload({
-        url: (item.kind === 'text' || item.kind === 'link') ? textDataUrl(item.text) : item.url,
-        name,
-        saveAs: false,
-        conflictAction: 'uniquify',
-        onprogress: (event) => {
-          active.loaded = event.loaded || 0;
-          active.total = event.total || active.total;
-          scheduleProgress();
-        },
-        onload: () => finish(true),
-        onerror: (error) => finish(false, error),
-        ontimeout: () => finish(false, { error: 'timeout' }),
-      });
+      const archiveTask = archiveScope(settings.template) !== 'none';
+      const archivePromise = archiveTask ? buildArchive(task, active) : Promise.resolve(null);
+      archivePromise.then((archiveBlob) => {
+        if (state.dl !== dl || !dl.active.has(item.key)) return;
+        let url = (item.kind === 'text' || item.kind === 'link') ? textDataUrl(item.text) : item.url;
+        const details = {
+          url,
+          name,
+          saveAs: false,
+          conflictAction: 'uniquify',
+          onprogress: (event) => {
+            const now = Date.now();
+            const elapsed = Math.max(now - active.lastAt, 1) / 1000;
+            active.loaded = event.loaded || active.loaded;
+            active.total = event.total || active.total;
+            active.speed = Math.max(0, active.loaded - active.lastLoaded) / elapsed;
+            active.lastAt = now;
+            active.lastLoaded = active.loaded;
+          },
+          onload: () => finish(true),
+          onerror: (error) => finish(false, error),
+          ontimeout: () => finish(false, { error: 'timeout' }),
+        };
+        if (archiveBlob) {
+          details.mime = 'application/zip';
+          url = URL.createObjectURL(archiveBlob);
+          active.archiveUrl = url;
+          details.url = url;
+        }
+        active.archiveBuilding = false;
+        active.handle = startNativeDownload(details);
+      }).catch((error) => finish(false, { error: error.message || error }));
     } catch (error) {
       finish(false, { error: error.message });
     }
@@ -4919,7 +5167,7 @@ function defaultTemplateFor(site) {
   function retryFailed() {
     const dl = state.dl;
     if (!dl || dl.running || !dl.failed.length) return;
-    const tasks = dl.failed.map((failure) => ({ item: failure.task.item, attempts: 0 }));
+    const tasks = dl.failed.map((failure) => ({ ...failure.task, attempts: 0 }));
     dl.failed = [];
     dl.queue = tasks;
     dl.running = true;
@@ -5031,6 +5279,8 @@ function defaultTemplateFor(site) {
     .body { min-height: 0; overflow: auto; padding: 4px 22px 18px; }
     .pane { display: none; }
     .pane.active { display: block; }
+    .pane.active.from-right { animation: paneFromRight .28s ease both; }
+    .pane.active.from-left { animation: paneFromLeft .28s ease both; }
     .row {
       display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 14px; align-items: start;
       padding: 13px 0; border-bottom: 1px dashed var(--line);
@@ -5090,12 +5340,14 @@ function defaultTemplateFor(site) {
     .check { display: inline-flex; align-items: center; gap: 8px; margin-left: 18px; }
     .check input { accent-color: var(--accent); width: 16px; height: 16px; }
     .actions { display: flex; flex-wrap: wrap; gap: 9px; padding: 16px 0 12px; animation: rise .38s ease both; animation-delay: 260ms; }
+    .danger-actions { display: inline-flex; gap: 9px; margin-left: auto; }
     .btn { min-height: 39px; padding: 8px 17px; border: 1px solid transparent; border-radius: 12px; font-weight: 900; transition: transform .15s, box-shadow .15s, background .15s; }
     .btn:not(:disabled):hover { transform: translateY(-1px); }
     .primary { color: #fff; background: var(--accent); box-shadow: 0 9px 18px rgba(var(--shadow-rgb), .24); }
     .dark { color: #fff; background: var(--ink); box-shadow: 4px 4px 0 var(--accent); }
-    #fdl-go-download { box-shadow: none; }
     .ghost { border-color: var(--line); background: #fff; }
+    .text-link { color: var(--accent-deep); text-decoration: underline; text-underline-offset: 3px; }
+    .github-note { margin-top: 5px; color: var(--muted); opacity: .72; font-size: 12px; }
     .danger { color: var(--bad); border-color: #f0c8c8; background: #fff; }
     .summary {
       margin-top: 2px; padding: 14px; border: 1px solid var(--line); border-radius: 16px;
@@ -5118,6 +5370,10 @@ function defaultTemplateFor(site) {
     .preview { max-height: 205px; margin-top: 0; color: #ffeef2; }
     .preview div { white-space: nowrap; }
     .preview i { display: inline-block; min-width: 34px; color: var(--apricot); font-style: normal; }
+    .ascii-tree { margin: 0; white-space: pre; font: inherit; }
+    .template-tools { margin-top: 10px; opacity: 1; transform: translateY(0); }
+    .template-warning { margin-top: 7px; color: var(--bad); font-size: 12px; font-weight: 700; }
+    #fdl-template-vars { margin-top: 7px; }
     .progress { height: 12px; overflow: hidden; border-radius: 99px; background: #f2e2e5; }
     .bar { width: 0%; height: 100%; border-radius: inherit; background: var(--accent); transition: width .25s ease; }
     .dl-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--muted); }
@@ -5126,12 +5382,16 @@ function defaultTemplateFor(site) {
     .job-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
     .job-bar { height: 4px; margin-top: 5px; border-radius: 9px; background: #f2e2e5; overflow: hidden; }
     .job-bar div { height: 100%; background: var(--accent); }
+    .job-submeta { margin-top: 6px; color: var(--muted); font-size: 11px; }
+    .job-bar.small { height: 3px; margin-top: 3px; }
+    .job-bar.small div { background: var(--accent-deep); }
     .fail-list { color: #ffcaca; }
     .fail-list:empty { display: none; }
     .foot {
       display: flex; align-items: center; gap: 10px; padding: 11px 22px; border-top: 1px solid var(--line);
       background: rgba(255,255,255,.75); color: var(--muted); font-size: 12px;
     }
+    .version { margin-left: auto; opacity: .48; font-size: 11px; font-family: "Cascadia Code", Consolas, monospace; }
     .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(19,138,96,.12); }
     .busy .pulse { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
     .tips { margin: 0; padding-left: 18px; color: var(--muted); }
@@ -5143,6 +5403,8 @@ function defaultTemplateFor(site) {
     @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes launcherIn { from { opacity: 0; transform: translateY(20px) scale(.7) rotate(12deg); } to { opacity: 1; transform: none; } }
     @keyframes pulse { 50% { transform: scale(.65); opacity: .55; } }
+    @keyframes paneFromRight { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+    @keyframes paneFromLeft { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
     @media (max-width: 640px) {
       .launcher { right: var(--launcher-right, 16px) !important; top: var(--launcher-top, calc(100vh - 72px)) !important; bottom: auto !important; left: auto !important; }
       .panel { top: auto; left: 0; bottom: 0; width: 100vw; max-height: 92vh; transform: none; border-radius: 22px 22px 0 0; }
@@ -5247,32 +5509,36 @@ function defaultTemplateFor(site) {
               </div>
             </div>
             <div class="row">
-              <div class="label">${escapeHtml(t('label_types'))}</div>
-              <div class="chips" id="fdl-types"></div>
-            </div>
-            <div class="row">
               <div class="label">${escapeHtml(t('label_delay'))}</div>
               <div class="inline">
                 <input class="number" id="fdl-delay" type="number" min="200" max="10000" step="100">
                 <span class="hint" style="margin:0">${escapeHtml(t('hint_delay'))}</span>
               </div>
             </div>
-            <div class="actions">
+             <div class="actions">
               <button class="btn primary" id="fdl-crawl" type="button">${escapeHtml(t('btn_crawl'))}</button>
               <button class="btn ghost" id="fdl-crawl-stop" type="button">${escapeHtml(t('btn_crawl_stop'))}</button>
-              <button class="btn dark" id="fdl-go-download" type="button" disabled>${escapeHtml(t('btn_next'))}</button>
             </div>
+            <div class="progress" id="fdl-crawl-progress" hidden><div class="bar"></div></div>
+            <div class="dl-meta" id="fdl-crawl-progress-meta" hidden></div>
             <div class="summary" id="fdl-summary"></div>
             <div class="log" id="fdl-log"></div>
           </div>
 
           <div class="pane" data-pane="download">
             <div class="row">
+              <div class="label">${escapeHtml(t('label_types'))}</div>
+              <div class="chips" id="fdl-types"></div>
+            </div>
+            <div class="row">
               <div class="label">${escapeHtml(t('label_template'))}<small>${escapeHtml(t('label_template_small'))}</small></div>
               <div>
                 <input class="input mono" id="fdl-template" spellcheck="false">
-                <div class="vars" id="fdl-vars" style="margin-top:9px"></div>
-                <div class="hint">${escapeHtml(t('hint_template'))}</div>
+                <div class="template-tools" id="fdl-template-tools">
+                  <div class="hint">${escapeHtml(t('hint_template'))}</div>
+                  <div class="template-warning" id="fdl-template-warning" hidden></div>
+                  <div class="vars" id="fdl-template-vars"></div>
+                </div>
               </div>
             </div>
             <div class="row">
@@ -5297,9 +5563,11 @@ function defaultTemplateFor(site) {
             <div class="actions">
               <button class="btn primary" id="fdl-download" type="button">${escapeHtml(t('btn_download'))}</button>
               <button class="btn ghost" id="fdl-pause" type="button">${escapeHtml(t('btn_pause'))}</button>
-              <button class="btn danger" id="fdl-stop" type="button">${escapeHtml(t('btn_stop'))}</button>
               <button class="btn ghost" id="fdl-retry" type="button">${escapeHtml(t('btn_retry'))}</button>
-              <button class="btn danger" id="fdl-clear-history-dl" type="button">${escapeHtml(t('btn_clear_history'))}</button>
+              <span class="danger-actions">
+                <button class="btn danger" id="fdl-stop" type="button">${escapeHtml(t('btn_stop'))}</button>
+                <button class="btn danger" id="fdl-clear-history-dl" type="button">${escapeHtml(t('btn_clear_history'))}</button>
+              </span>
             </div>
             <div class="progress"><div class="bar" id="fdl-bar"></div></div>
             <div class="dl-meta" id="fdl-dl-meta"><span>${escapeHtml(t('dl_not_started'))}</span></div>
@@ -5308,6 +5576,10 @@ function defaultTemplateFor(site) {
           </div>
 
           <div class="pane" data-pane="more">
+            <div class="row">
+              <div class="label">${escapeHtml(t('github'))}</div>
+              <div><a class="text-link" href="https://github.com/McGuffinCN/FanLoot" target="_blank" rel="noreferrer">https://github.com/McGuffinCN/FanLoot</a><div class="github-note">如果您喜欢此工具，请为本项目点一个 Star :)</div></div>
+            </div>
             <div class="row">
               <div class="label">${escapeHtml(t('label_export'))}</div>
               <div>
@@ -5339,7 +5611,7 @@ function defaultTemplateFor(site) {
             </div>
           </div>
         </div>
-        <footer class="foot" id="fdl-foot"><span class="pulse"></span><span id="fdl-status">${escapeHtml(t('status_ready'))}</span></footer>
+        <footer class="foot" id="fdl-foot"><span class="pulse"></span><span id="fdl-status">${escapeHtml(t('status_ready'))}</span><span class="version">v${FANLOOT_VERSION}</span></footer>
       </section>
     </div>
   `;
@@ -5460,16 +5732,19 @@ function defaultTemplateFor(site) {
     $('fdl-types').innerHTML = TYPE_ORDER.map((type) => `
       <label class="chip"><input type="checkbox" data-type="${type}"><span>${escapeHtml(typeLabels()[type] || type)}</span></label>
     `).join('');
-    $('fdl-vars').innerHTML = variableDefs().map(([token, label]) => `
+    const variableButtons = variableDefs().map(([token, label]) => `
       <button class="var" type="button" data-var="${token}" title="${escapeHtml(label)}"><code>${token}</code>${escapeHtml(label)}</button>
     `).join('');
+    $('fdl-template-vars').innerHTML = variableButtons;
 
     syncTargetWithCurrentPage(true);
     fillForm();
     bindEvents();
+    renderTemplateWarning();
     renderPlans();
     renderCollections();
     renderSummary();
+    renderCrawlProgress();
     renderButtons();
     renderHistory();
     schedulePreview();
@@ -5609,6 +5884,7 @@ function defaultTemplateFor(site) {
     $('fdl-template').addEventListener('input', () => {
       settings.template = $('fdl-template').value;
       saveSettings();
+      renderTemplateWarning();
       schedulePreview();
     });
     $('fdl-date-format').addEventListener('input', () => {
@@ -5616,7 +5892,11 @@ function defaultTemplateFor(site) {
       saveSettings();
       schedulePreview();
     });
-    $('fdl-vars').addEventListener('click', (event) => {
+    root.addEventListener('mousedown', (event) => {
+      const button = event.target.closest('[data-var]');
+      if (button) event.preventDefault();
+    });
+    root.addEventListener('click', (event) => {
       const button = event.target.closest('[data-var]');
       if (button) insertVariable(button.dataset.var);
     });
@@ -5633,7 +5913,6 @@ function defaultTemplateFor(site) {
 
     $('fdl-crawl').addEventListener('click', crawl);
     $('fdl-crawl-stop').addEventListener('click', stopCrawl);
-    $('fdl-go-download').addEventListener('click', () => switchTab('download'));
     $('fdl-download').addEventListener('click', startDownload);
     $('fdl-pause').addEventListener('click', togglePause);
     $('fdl-stop').addEventListener('click', stopDownload);
@@ -5657,7 +5936,7 @@ function defaultTemplateFor(site) {
   }
 
   function insertVariable(token) {
-    const input = ui.$('fdl-template');
+    const input = ui.activeTemplateInput || ui.$('fdl-template');
     const start = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? input.value.length;
     input.value = `${input.value.slice(0, start)}${token}${input.value.slice(end)}`;
@@ -5665,6 +5944,7 @@ function defaultTemplateFor(site) {
     input.setSelectionRange(start + token.length, start + token.length);
     settings.template = input.value;
     saveSettings();
+    renderTemplateWarning();
     schedulePreview();
   }
 
@@ -5842,8 +6122,17 @@ function defaultTemplateFor(site) {
   }
 
   function switchTab(name) {
+    const current = ui.root.querySelector('.pane.active');
+    const next = ui.root.querySelector(`[data-pane="${name}"]`);
+    const tabs = Array.from(ui.root.querySelectorAll('[data-tab]'));
+    const oldIndex = Math.max(0, tabs.findIndex((tab) => tab.classList.contains('active')));
+    const newIndex = Math.max(0, tabs.findIndex((tab) => tab.dataset.tab === name));
     ui.root.querySelectorAll('[data-tab]').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
-    ui.root.querySelectorAll('[data-pane]').forEach((pane) => pane.classList.toggle('active', pane.dataset.pane === name));
+    ui.root.querySelectorAll('[data-pane]').forEach((pane) => pane.classList.remove('active', 'from-left', 'from-right'));
+    if (next) {
+      next.classList.add('active', newIndex >= oldIndex ? 'from-right' : 'from-left');
+      setTimeout(() => next.classList.remove('from-left', 'from-right'), 320);
+    }
     if (name === 'download') schedulePreview();
     if (name === 'more') renderHistory();
   }
@@ -5993,6 +6282,19 @@ function defaultTemplateFor(site) {
     `;
   }
 
+  function renderCrawlProgress() {
+    if (!ui) return;
+    const box = ui.$('fdl-crawl-progress');
+    if (!box) return;
+    const meta = ui.$('fdl-crawl-progress-meta');
+    const total = Math.max(state.crawlProgress.total || 0, 1);
+    const done = Math.min(state.crawlProgress.done || 0, total);
+    box.hidden = !state.crawling && !done;
+    meta.hidden = box.hidden;
+    meta.innerHTML = `<span>${escapeHtml(t('crawl_progress', { done, total: state.crawlProgress.total || 0 }))}</span><span>${done}/${state.crawlProgress.total || 0}${IS_EN ? ' (' : '（'}${Math.round((done / total) * 100)}%${IS_EN ? ')' : '）'}</span>`;
+    box.querySelector('.bar').style.width = `${Math.round((done / total) * 100)}%`;
+  }
+
   function schedulePreview() {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(renderPreview, 120);
@@ -6023,20 +6325,47 @@ function defaultTemplateFor(site) {
   function renderPreview() {
     if (!ui) return;
     const items = state.filtered.items.length ? state.filtered.items.slice(0, 80) : [sampleItem()];
-    const rows = items.map((item) => `<div><i>${escapeHtml(typeLabels()[item.kind] || item.kind)}</i>${escapeHtml(buildPath(item, settings))}</div>`);
+    const paths = !isArchiveTemplate(settings.template)
+      ? items.map((item) => buildPath(item, settings))
+      : archiveGroups(state.filtered.items.length ? state.filtered.items : items).slice(0, 30).flatMap((group) => [
+        group.name,
+        ...group.members.slice(0, 20).map((item) => `${group.name}/${buildInnerPath(item, settings)}`),
+      ]);
+    const rows = [renderAsciiTree(paths)];
     if (!state.filtered.items.length) rows.unshift(`<div><i>${escapeHtml(t('preview_sample'))}</i>${escapeHtml(t('preview_sample_hint'))}</div>`);
     if (state.filtered.items.length > 80) rows.push(`<div><i>…</i>${escapeHtml(t('preview_more', { n: state.filtered.items.length - 80 }))}</div>`);
-    ui.$('fdl-preview').innerHTML = rows.join('');
+    ui.$('fdl-preview').innerHTML = rows.join('\n');
+  }
+
+  function renderAsciiTree(paths) {
+    const root = { children: new Map() };
+    for (const rawPath of paths) {
+      let node = root;
+      const parts = String(rawPath || 'file').split('/').filter(Boolean);
+      parts.forEach((part) => {
+        if (!node.children.has(part)) node.children.set(part, { children: new Map() });
+        node = node.children.get(part);
+      });
+    }
+    const lines = [];
+    const visit = (node, prefix) => {
+      const entries = Array.from(node.children.entries());
+      entries.forEach(([name, child], index) => {
+        const last = index === entries.length - 1;
+        lines.push(`${prefix}${last ? '└── ' : '├── '}${escapeHtml(name)}`);
+        if (child.children.size) visit(child, `${prefix}${last ? '    ' : '│   '}`);
+      });
+    };
+    visit(root, '');
+    return `<pre class="ascii-tree">${lines.join('\n')}</pre>`;
   }
 
   function renderButtons() {
     if (!ui) return;
     const dl = state.dl;
     const downloading = !!(dl && dl.running);
-    const hasCrawlResult = state.order.length > 0;
     ui.$('fdl-crawl').disabled = state.crawling || downloading;
     ui.$('fdl-crawl-stop').disabled = !state.crawling;
-    ui.$('fdl-go-download').disabled = state.crawling || downloading || !hasCrawlResult;
     ui.$('fdl-download').disabled = state.crawling || downloading || !state.filtered.items.length;
     ui.$('fdl-pause').disabled = !downloading;
     ui.$('fdl-pause').textContent = dl && dl.paused ? t('btn_resume') : t('btn_pause');
@@ -6069,6 +6398,18 @@ function defaultTemplateFor(site) {
     });
   }
 
+  function startProgressTicker() {
+    if (progressTimer) return;
+    const refreshMs = archiveScope(settings.template) !== 'none' ? 1000 : 300;
+    progressTimer = setInterval(() => {
+      if (state.dl && state.dl.running) renderProgress();
+      else {
+        clearInterval(progressTimer);
+        progressTimer = 0;
+      }
+    }, refreshMs);
+  }
+
   function renderProgress() {
     if (!ui) return;
     const dl = state.dl;
@@ -6084,9 +6425,16 @@ function defaultTemplateFor(site) {
       <span>${completed}/${dl.total}${IS_EN ? ' (' : '（'}${percent}%${IS_EN ? ')' : '）'}${dl.paused ? escapeHtml(t('progress_paused')) : ''}</span>
     `;
     ui.$('fdl-active').innerHTML = Array.from(dl.active.values()).map((active) => {
-      const ratio = active.total ? Math.min(active.loaded / active.total, 1) : 0;
-      const size = active.total ? `${formatBytes(active.loaded)} / ${formatBytes(active.total)}` : (active.loaded ? formatBytes(active.loaded) : t('waiting_response'));
-      return `<div class="job"><div class="job-name" title="${escapeHtml(active.name)}">${escapeHtml(active.name)}</div><div class="hint" style="margin:2px 0 0">${size}</div><div class="job-bar"><div style="width:${Math.round(ratio * 100)}%"></div></div></div>`;
+      const fileLoaded = active.archiveBuilding ? active.fileLoaded : active.loaded;
+      const fileTotal = active.archiveBuilding ? active.fileTotal : active.total;
+      const ratio = fileTotal ? Math.min(fileLoaded / fileTotal, 1) : 0;
+      const size = active.archiveBuilding
+        ? (active.currentFile ? `${escapeHtml(active.currentFile)}: ${formatBytes(active.fileLoaded)}${active.fileTotal ? ` / ${formatBytes(active.fileTotal)}` : ''}${active.speed ? ` · ${formatBytes(active.speed)}/s` : ''}` : t('waiting_response'))
+        : (active.total ? `${formatBytes(active.loaded)} / ${formatBytes(active.total)}${active.speed ? ` · ${formatBytes(active.speed)}/s` : ''}` : (active.loaded ? `${formatBytes(active.loaded)}${active.speed ? ` · ${formatBytes(active.speed)}/s` : ''}` : t('waiting_response')));
+      const archiveProgress = active.archiveTotal
+        ? `<div class="job-submeta">${escapeHtml(t('archive_progress_files', { done: active.archiveDone, total: active.archiveTotal }))}</div><div class="job-bar small"><div style="width:${Math.round((active.archiveDone / Math.max(active.archiveTotal, 1)) * 100)}%"></div></div>`
+        : '';
+      return `<div class="job"><div class="job-name" title="${escapeHtml(active.name)}">${escapeHtml(active.name)}</div><div class="hint" style="margin:2px 0 0">${size}</div><div class="job-bar"><div style="width:${Math.round(ratio * 100)}%"></div></div>${archiveProgress}</div>`;
     }).join('');
     ui.$('fdl-failed').innerHTML = dl.failed.map((failure) => `<div>✕ ${escapeHtml(failure.name)}<br>&nbsp;&nbsp;${escapeHtml(failure.reason)}</div>`).join('');
     if (dl.running) setStatus(`${dl.paused ? t('status_paused') : t('status_downloading')}: ${completed}/${dl.total}`);
@@ -6147,7 +6495,13 @@ function defaultTemplateFor(site) {
         savedHistory.forEach((item) => state.history.add(item));
       }
     }
-    mountUI();
+    try {
+      mountUI();
+    } catch (error) {
+      console.error('[FanLoot] UI initialization failed', error);
+      const host = document.getElementById('fanloot-downloader');
+      if (host) host.remove();
+    }
     if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand(t('open_panel'), openPanel);
   }
 

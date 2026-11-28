@@ -110,12 +110,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })
       .then(async (response) => {
         clearTimeout(timer);
-        const text = await response.text();
-        sendResponse({
-          ok: response.ok,
-          status: response.status,
-          text,
-        });
+        if (msg.responseType === 'arraybuffer' && response.body) {
+          const reader = response.body.getReader();
+          const chunks = [];
+          let loaded = 0;
+          const total = Number(response.headers.get('content-length')) || 0;
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            chunks.push(part.value);
+            loaded += part.value.byteLength;
+            sendToTab(tabId, { type: 'FANLOOT_XHR_PROGRESS', requestId: msg.requestId, loaded, total });
+          }
+          for (const chunk of chunks) {
+            sendToTab(tabId, {
+              type: 'FANLOOT_XHR_CHUNK',
+              requestId: msg.requestId,
+              chunk: chunk.buffer,
+            });
+          }
+          sendResponse({ ok: response.ok, status: response.status, streamed: true });
+        } else if (msg.responseType === 'arraybuffer') {
+          const buffer = await response.arrayBuffer();
+          sendToTab(tabId, { type: 'FANLOOT_XHR_CHUNK', requestId: msg.requestId, chunk: buffer });
+          sendResponse({ ok: response.ok, status: response.status, streamed: true });
+        } else {
+          const text = await response.text();
+          sendResponse({ ok: response.ok, status: response.status, text });
+        }
       })
       .catch((error) => {
         clearTimeout(timer);

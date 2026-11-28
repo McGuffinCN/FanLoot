@@ -29,9 +29,10 @@
 - 按标题关键词包含 / 排除筛选
 - 按订阅方案筛选（Fantia / Fanbox / Patreon）
 - 按合集筛选（Patreon，含“未合集”）
-- 按文件类型筛选：图片、视频、音频、附件、封面、正文、链接
+- 下载阶段按文件类型筛选：图片、视频、音频、附件、封面、正文、链接
 - 自定义保存路径与文件名规则，可用 `/` 建文件夹
-- 命名实时预览
+- 命名实时预览（ASCII 文件树）
+- 使用 `{.zip}/` 在命名规则中直接创建压缩包，并可按任意渲染后的路径分组
 - 并发下载、暂停、停止、失败重试
 - 跳过已下载文件（按投稿 ID + 文件 ID 记录）
 - 复制当前筛选结果的直链与预计保存路径
@@ -50,26 +51,31 @@
 ## 使用流程
 
 1. 打开作者主页或投稿页，点开 FanLoot 面板
-2. 在「① 抓取筛选」填写目标链接，设置日期、关键词、方案、合集、文件类型
-3. 点击「开始抓取」，确认摘要无误后进入「② 文件名与下载」
-4. 调整文件名规则与并发数，点击「开始下载」
+2. 在「① 抓取筛选」填写目标链接，设置日期、关键词、方案、合集
+3. 点击「开始抓取」，完成后会自动进入「② 文件名与下载」
+4. 在下载标签选择文件类型，调整文件名规则与并发数，点击「开始下载」
 
 ### 文件名变量
 
 可用变量包括：
 
-`{user}` `{date}` `{title}` `{post_id}` `{index}` `{name}` `{plan}` `{price}` `{type}` `{fanclub}` `{fanclub_id}` `{year}` `{month}` `{day}` `{time}` `{content_title}` `{content_id}` `{page}` `{tags}` `{ext}`
+`{user}` `{date}` `{title}` `{post_id}` `{index}` `{name}` `{plan}` `{price}` `{type}` `{fanclub}` `{fanclub_id}` `{year}` `{month}` `{day}` `{time}` `{content_title}` `{content_id}` `{page}` `{tags}` `{ext}` `{.zip}/`
 
 默认示例：
 
 ```text
-Fantia/{user}/{date} {title} ({post_id})/{index}_{name}
-Fanbox/{user}/{date} {title} ({post_id})/{index}_{name}
-Patreon/{user}/{date} {title} ({post_id})/{index}_{name}
-Pawchive/{user}/{date} {title} ({post_id})/{index}_{name}
+{user}/{date} {title}/{index}_{name}
 ```
 
 未手动写入 `{ext}` 时，脚本会自动补上扩展名。保存路径相对于浏览器默认下载目录。
+
+在规则中使用 `{.zip}/` 可创建压缩包：标记前的路径决定压缩包名称，标记后的路径决定包内文件路径。渲染结果相同的路径会进入同一个压缩包，例如：
+
+```text
+{user}/{year}{month}{.zip}/{date} {title}/{index}_{name}
+```
+
+会按作者和月份分别生成压缩包。命名预览会使用 ASCII 文件树显示文件夹、压缩包和包内文件的关系。
 
 `{date}` 的格式可自定义，例如 `YYYY-MM-DD`、`YYYYMMDD`、`YYYY-MM-DD_HH-mm`。
 
@@ -81,6 +87,32 @@ Pawchive/{user}/{date} {title} ({post_id})/{index}_{name}
 - 部分内容只有在线播放、没有下载地址时，会在结果中单独提示
 - 作品很多时，建议将请求间隔设为 **600ms 以上**，降低被限流概率
 - 导出链接后请尽快使用；直链可能过期，且 Fantia / Fanbox / Patreon 通常仍需保持登录状态
+
+## 更新日志 / Changelog
+
+### v1.7.7（相较于 v1.5.2）
+
+#### 中文
+
+- 新增基于 `{.zip}/` 的命名规则压缩功能：不需要单独选择下载方式，规则中包含 `{.zip}/` 即可生成压缩包；渲染后的压缩包路径相同的文件会自动归入同一个包，支持按帖子、按月、按年或全部打包。
+- 压缩包内文件保留命名规则和目录结构，自动补充扩展名；命名预览改为 ASCII 文件树。
+- 链接改为按投稿分别保存 TXT 文件，并遵循文件名规则，也可参与文件类型筛选和压缩。
+- 将文件类型筛选移至下载标签；抓取完成后自动切换到文件名与下载标签。
+- 增加抓取进度、文件下载进度、压缩包内文件数进度和下载速度显示。
+- 优化大文件 ZIP 生成和扩展二进制传输，降低浏览器冻结风险；修复扩展 ZIP 下载消息序列化失败。
+- 增加 GitHub 项目链接、版本号显示、双语界面文案和更清晰的命名提示。
+- 支持 Fantia、pixivFANBOX、Patreon、Pawchive 的现有抓取、筛选、历史记录、暂停、停止和失败重试流程。
+
+#### English
+
+- Added rule-driven ZIP creation with `{.zip}/`: no separate download-mode selector is required. A rule containing `{.zip}/` creates archives, and files with the same rendered archive path are grouped together, supporting per-post, monthly, yearly, or all-in-one archives.
+- Preserved filename rules and folder structure inside ZIP files, with automatic extension completion and ASCII file-tree previews.
+- Cloud links are now saved as separate TXT files per post, following the filename rule and participating in type filtering and archiving.
+- Moved file-type filtering to the download tab and automatically switches to the filename/download tab after crawling.
+- Added crawl progress, per-file download progress, archive file-count progress, and download-speed indicators.
+- Improved large-file ZIP generation and extension binary transfer to reduce browser freezes; fixed extension ZIP message serialization failures.
+- Added the GitHub project link, visible version number, bilingual UI text, and clearer naming guidance.
+- Preserved the existing crawl, filtering, history, pause, stop, and retry workflows for Fantia, pixivFANBOX, Patreon, and Pawchive.
 
 ## 反馈
 

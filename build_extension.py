@@ -158,12 +158,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })
       .then(async (response) => {
         clearTimeout(timer);
-        const text = await response.text();
-        sendResponse({
-          ok: response.ok,
-          status: response.status,
-          text,
-        });
+        if (msg.responseType === 'arraybuffer' && response.body) {
+          const reader = response.body.getReader();
+          const chunks = [];
+          let loaded = 0;
+          const total = Number(response.headers.get('content-length')) || 0;
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            chunks.push(part.value);
+            loaded += part.value.byteLength;
+            sendToTab(tabId, { type: 'FANLOOT_XHR_PROGRESS', requestId: msg.requestId, loaded, total });
+          }
+          for (const chunk of chunks) {
+            sendToTab(tabId, {
+              type: 'FANLOOT_XHR_CHUNK',
+              requestId: msg.requestId,
+              chunk: chunk.buffer,
+            });
+          }
+          sendResponse({ ok: response.ok, status: response.status, streamed: true });
+        } else if (msg.responseType === 'arraybuffer') {
+          const buffer = await response.arrayBuffer();
+          sendToTab(tabId, { type: 'FANLOOT_XHR_CHUNK', requestId: msg.requestId, chunk: buffer });
+          sendResponse({ ok: response.ok, status: response.status, streamed: true });
+        } else {
+          const text = await response.text();
+          sendResponse({ ok: response.ok, status: response.status, text });
+        }
       })
       .catch((error) => {
         clearTimeout(timer);
@@ -336,6 +358,16 @@ def write_locales(locales_dir: Path) -> None:
 def build() -> None:
     source = USERSCRIPT_PATH.read_text(encoding='utf-8')
     meta = parse_userscript_meta(source)
+    # Keep the extension fallback in sync with the userscript header. Tampermonkey
+    # uses GM_info at runtime; MV3 content scripts do not expose it.
+    content_source, replacements = re.subn(
+        r"const FANLOOT_VERSION = \([^;]+\) \|\| '[^']*';",
+        f"const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '{meta['version']}';",
+        source,
+        count=1,
+    )
+    if replacements != 1:
+        raise RuntimeError('Could not synchronize FANLOOT_VERSION in userscript')
 
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
@@ -430,7 +462,7 @@ def build() -> None:
         encoding='utf-8',
     )
     # Direct isomorphic copy: fanloot.user.js works unmodified as content.js
-    shutil.copyfile(USERSCRIPT_PATH, DIST_DIR / 'content.js')
+    (DIST_DIR / 'content.js').write_text(content_source, encoding='utf-8')
 
     if ZIP_PATH.exists():
         ZIP_PATH.unlink()
