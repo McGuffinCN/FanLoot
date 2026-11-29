@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FanLoot | 全能赞助平台下载器
 // @namespace    https://guff.in/
-// @version      1.7.12
+// @version      1.7.13
 // @description  批量下载 Fantia / pixivFANBOX / Patreon / Pawchive 作者投稿中的图片、视频、音频、附件与正文网盘链接；支持日期范围、订阅方案、合集筛选、文件类型筛选与自定义文件名规则。
 // @author       McGuffin
 // @match        https://fantia.jp/*
@@ -38,7 +38,7 @@
 // @connect      *
 // @run-at       document-idle
 // @noframes
-// @license MIT
+// @license GPL-3.0-or-later
 // ==/UserScript==
 
 (function () {
@@ -55,8 +55,6 @@
   const FREE_PLAN_KEY = 'free';
   const PATREONS_PLAN_KEY = 'patrons';
   const COLLECTION_NONE_KEY = 'none';
-  const JST_OFFSET = 9 * 60 * 60 * 1000;
-  const DAY = 24 * 60 * 60 * 1000;
   const CACHE_TTL = 20 * 60 * 1000;
 
   function detectUiLang() {
@@ -88,7 +86,7 @@
 
   const UI_LANG = detectUiLang();
   const IS_EN = UI_LANG === 'en';
-  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.12';
+  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.13';
   const DIAGNOSTIC_LIMIT = 100;
   const DIAGNOSTIC_ARCHIVE_LIMIT = 300;
   const diagnosticEvents = [];
@@ -106,7 +104,7 @@
       open_panel: '打开 FanLoot', launcher_title: '使用 FanLoot 抓取', close: '关闭', subtitle_default: '打开 Fantia / Fanbox / Patreon / Pawchive 作者主页或投稿页即可开始',
       tab_crawl: '① 抓取筛选', tab_download: '② 文件名与下载', tab_more: '更多',
       label_target: '抓取目标', label_target_small: '作者 / 投稿', ph_target: 'Fantia / Fanbox / Patreon / Pawchive 作者主页或投稿链接', hint_target: '支持 Fantia / Fanbox / Patreon / Pawchive 作者主页、投稿链接，以及 Patreon 合集链接。', scope_all: '该作者全部投稿', scope_one: '仅当前投稿',
-      label_date: '投稿日期', label_date_small: 'JST，含起止日', to: '至', aria_from: '开始日期', aria_to: '结束日期', quick_30: '近 30 天', quick_90: '近 90 天', quick_year: '今年', quick_clear: '不限', hint_date_single: '已选择“仅当前投稿”，不按投稿日期筛选。',
+      label_date: '投稿日期', label_date_small: '本地时区，含起止日', to: '至', aria_from: '开始日期', aria_to: '结束日期', quick_30: '近 30 天', quick_90: '近 90 天', quick_year: '今年', quick_clear: '不限', hint_date_single: '已选择“仅当前投稿”，不按投稿日期筛选。',
       label_keyword: '标题关键词', optional: '可选', ph_include: '包含任一关键词', ph_exclude: '排除关键词',
       label_plans: '限定方案', label_plans_small: '内容区块', plans_all: '全选方案', plans_none: '全不选', hint_plans: '只能下载你当前账号已解锁的内容；未解锁内容会单独计数。',
       label_collections: '限定合集', collections_all: '全选合集', collections_none: '全不选', hint_collections: '可按合集筛选投稿；未归入任何合集的投稿对应“未合集”。',
@@ -191,7 +189,7 @@
       open_panel: 'Open FanLoot', launcher_title: 'Crawl with FanLoot', close: 'Close', subtitle_default: 'Open a Fantia / Fanbox / Patreon / Pawchive creator or post page to start',
       tab_crawl: '1. Crawl & Filter', tab_download: '2. Names & Download', tab_more: 'More',
       label_target: 'Target', label_target_small: 'Creator / post', ph_target: 'Fantia / Fanbox / Patreon / Pawchive creator or post URL', hint_target: 'Supports Fantia / Fanbox / Patreon / Pawchive creator pages, post URLs, and Patreon collection URLs.', scope_all: 'All posts by creator', scope_one: 'Current post only',
-      label_date: 'Post date', label_date_small: 'JST, inclusive', to: 'to', aria_from: 'Start date', aria_to: 'End date', quick_30: 'Last 30 days', quick_90: 'Last 90 days', quick_year: 'This year', quick_clear: 'Any', hint_date_single: '“Current post only” is selected, so date filters are disabled.',
+      label_date: 'Post date', label_date_small: 'Local time zone, inclusive', to: 'to', aria_from: 'Start date', aria_to: 'End date', quick_30: 'Last 30 days', quick_90: 'Last 90 days', quick_year: 'This year', quick_clear: 'Any', hint_date_single: '“Current post only” is selected, so date filters are disabled.',
       label_keyword: 'Title keywords', optional: 'Optional', ph_include: 'Include any keyword', ph_exclude: 'Exclude keywords',
       label_plans: 'Plans', label_plans_small: 'Content blocks', plans_all: 'Select all', plans_none: 'Select none', hint_plans: 'Only content unlocked by your account can be downloaded; locked content is counted separately.',
       label_collections: 'Collections', collections_all: 'Select all', collections_none: 'Select none', hint_collections: 'Filter posts by collection; posts outside any collection map to “Uncollected”.',
@@ -727,25 +725,27 @@ function defaultTemplateFor(site) {
 
   function parseDate(value) {
     if (!value) return null;
-    const ms = Date.parse(value);
+    const text = String(value).trim();
+    // Date.parse treats bare ISO dates as UTC, unlike local calendar dates.
+    const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
     return Number.isFinite(ms) ? ms : null;
   }
 
-  function jstParts(ms) {
-    const d = new Date(ms + JST_OFFSET);
+  function localDateParts(ms) {
+    const d = new Date(ms);
     return {
-      Y: d.getUTCFullYear(),
-      M: d.getUTCMonth() + 1,
-      D: d.getUTCDate(),
-      h: d.getUTCHours(),
-      m: d.getUTCMinutes(),
-      s: d.getUTCSeconds(),
+      Y: d.getFullYear(),
+      M: d.getMonth() + 1,
+      D: d.getDate(),
+      h: d.getHours(),
+      m: d.getMinutes(),
+      s: d.getSeconds(),
     };
   }
 
   function formatDate(ms, pattern = 'YYYY-MM-DD') {
     if (ms == null) return '';
-    const p = jstParts(ms);
+    const p = localDateParts(ms);
     const tokens = {
       YYYY: String(p.Y),
       YY: String(p.Y).slice(-2),
@@ -762,15 +762,19 @@ function defaultTemplateFor(site) {
     const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (!match) return null;
     const [, y, m, d] = match.map(Number);
-    const time = endOfDay ? [23, 59, 59, 999] : [0, 0, 0, 0];
-    return Date.UTC(y, m - 1, d, ...time) - JST_OFFSET;
+    return endOfDay ? new Date(y, m - 1, d + 1).getTime() - 1 : new Date(y, m - 1, d).getTime();
+  }
+
+  function shiftLocalDays(ms, days) {
+    const date = new Date(ms);
+    return date.setDate(date.getDate() + days);
   }
 
   function listDateToMs(value) {
     const match = String(value || '').match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
     if (!match) return null;
     const [, y, m, d, h = 0, min = 0] = match.map((part) => (part == null ? part : Number(part)));
-    return Date.UTC(y, m - 1, d, h || 0, min || 0) - JST_OFFSET;
+    return new Date(y, m - 1, d, h, min).getTime();
   }
 
   function splitWords(value) {
@@ -814,7 +818,7 @@ function defaultTemplateFor(site) {
   function buildVars(item, settings) {
     const meta = item.post;
     const ms = meta.postedMs;
-    const parts = ms == null ? null : jstParts(ms);
+    const parts = ms == null ? null : localDateParts(ms);
     const postLevel = item.kind === 'cover' || item.kind === 'text' || item.kind === 'link';
     return {
       user: meta.user || 'unknown',
@@ -1981,7 +1985,7 @@ function defaultTemplateFor(site) {
       meta.title,
       meta.url,
       `作者：${meta.user}`,
-      `投稿日期：${formatDate(meta.postedMs, 'YYYY-MM-DD HH:mm')} JST`,
+      `投稿日期：${formatDate(meta.postedMs, 'YYYY-MM-DD HH:mm')}`,
       meta.tags ? `标签：${meta.tags}` : '',
     ].filter(Boolean).join('\n');
     push({
@@ -4806,7 +4810,7 @@ function defaultTemplateFor(site) {
         const fromMs = settings.dateFrom ? dateInputToMs(settings.dateFrom, false) : null;
         const toMs = settings.dateTo ? dateInputToMs(settings.dateTo, true) : null;
         // List APIs are newest-first; stop paging after crossing the lower bound.
-        const stopBeforeMs = fromMs == null ? null : (fromMs - DAY);
+        const stopBeforeMs = fromMs == null ? null : shiftLocalDays(fromMs, -1);
         phase = 'list';
         recordTaskDiagnostic(diagnostic, 'crawl.list_start', { fromMs, toMs, stopBeforeMs });
         const allCards = await listPosts(ownerId, controller.signal, (page, total) => {
@@ -4819,7 +4823,7 @@ function defaultTemplateFor(site) {
           if (fromMs != null && published != null && published < fromMs) return false;
           if (toMs != null && published != null && published > toMs) return false;
           // If only updatedMs exists, keep a soft lower bound to avoid missing edited-in-range old posts.
-          if (fromMs != null && card.publishedMs == null && card.updatedMs != null && card.updatedMs < fromMs - DAY) return false;
+          if (stopBeforeMs != null && card.publishedMs == null && card.updatedMs != null && card.updatedMs < stopBeforeMs) return false;
           return true;
         });
         if (site === 'patreon' && target.collectionId) {
@@ -5893,15 +5897,15 @@ function defaultTemplateFor(site) {
     root.querySelectorAll('[data-quick]').forEach((button) => button.addEventListener('click', () => {
       if (settings.scope === 'post') return;
       const value = button.dataset.quick;
-      const today = formatDate(Date.now(), 'YYYY-MM-DD');
+      const now = Date.now();
       if (value === 'clear') {
         settings.dateFrom = '';
         settings.dateTo = '';
       } else if (value === 'year') {
-        settings.dateFrom = `${today.slice(0, 4)}-01-01`;
+        settings.dateFrom = formatDate(now, 'YYYY-01-01');
         settings.dateTo = '';
       } else {
-        settings.dateFrom = formatDate(Date.now() - Number(value) * DAY, 'YYYY-MM-DD');
+        settings.dateFrom = formatDate(shiftLocalDays(now, -Number(value)), 'YYYY-MM-DD');
         settings.dateTo = '';
       }
       $('fdl-from').value = settings.dateFrom;
@@ -6623,7 +6627,7 @@ function defaultTemplateFor(site) {
       scope: settings.scope,
       dateFrom: settings.dateFrom,
       dateTo: settings.dateTo,
-      dateTimeZone: 'Asia/Tokyo',
+      dateTimeZone: 'local',
       enabledTypes: Object.keys(DEFAULT_SETTINGS.types).filter((type) => settings.types[type]),
       excludedPlans: settings.excludedPlans.map((id) => ({ id, name: id === FREE_PLAN_KEY ? t('free_plan_chip') : state.plans.get(id)?.name || null })),
       excludedCollections: settings.excludedCollections.map((id) => ({ id, title: id === COLLECTION_NONE_KEY ? t('collection_none') : state.collections.get(id)?.title || null })),

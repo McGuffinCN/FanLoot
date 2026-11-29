@@ -112,7 +112,7 @@ Store description length matters: English `extensionDescription` must stay ≤ 1
 
 - Operate only on the current page site (`PAGE_SITE`). Reject cross-site targets.
 - Only unlocked content is downloadable; locked/stream-only items are counted separately.
-- Dates are JST-based for filters/formatting.
+- Date filters and formatting follow the browser's local time zone (normally the system time zone).
 - Fantia / Fanbox / Patreon download URLs often expire; re-crawl is expected after failures.
 - Pawchive has no membership-plan model like the others.
 - Patreon supports collections; Fanbox/Fantia mainly plan filters.
