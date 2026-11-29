@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FanLoot | 全能赞助平台下载器
 // @namespace    https://guff.in/
-// @version      1.7.7
+// @version      1.7.12
 // @description  批量下载 Fantia / pixivFANBOX / Patreon / Pawchive 作者投稿中的图片、视频、音频、附件与正文网盘链接；支持日期范围、订阅方案、合集筛选、文件类型筛选与自定义文件名规则。
 // @author       McGuffin
 // @match        https://fantia.jp/*
@@ -88,7 +88,13 @@
 
   const UI_LANG = detectUiLang();
   const IS_EN = UI_LANG === 'en';
-  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.7';
+  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.12';
+  const DIAGNOSTIC_LIMIT = 100;
+  const DIAGNOSTIC_ARCHIVE_LIMIT = 300;
+  const diagnosticEvents = [];
+  let droppedDiagnosticEvents = 0;
+  let diagnosticTaskSequence = 0;
+  let latestDiagnosticFailure = null;
 
   const I18N = {
     zh: {
@@ -111,6 +117,10 @@
       label_preview: '命名预览', label_dl_settings: '下载设置', concurrent: '同时下载', skip_downloaded: '跳过已下载过的文件', download_mode: '下载方式', download_mode_file: '逐文件下载', download_mode_post: '按帖子打包', download_mode_all: '全部打包', label_template_archive: '压缩包命名规则', inner_template: '包内文件名规则',
       btn_download: '开始下载', btn_pause: '暂停', btn_resume: '继续', btn_stop: '停止', btn_retry: '重试失败', btn_clear_history: '清除记录', dl_not_started: '尚未开始下载',
       label_export: '导出', btn_copy: '复制当前筛选结果的链接', hint_copy: '每行格式：URL + Tab + 预计保存路径。Fantia / Fanbox / Patreon / Pawchive 的直链都可能有时效，Fantia / Fanbox / Patreon 通常还需要保持登录状态。',
+      btn_export_log: '导出完整日志', btn_export_redacted_log: '导出脱敏日志', hint_export_log: '遇到问题请先复现，再在刷新或关闭页面前导出。日志保留本页最近 {n} 条诊断事件，并单独保留最近一次失败摘要。',
+      notice_export_log: '日志会明文记录目标链接（含查询参数）、关键词、文件命名规则、日期、方案与合集筛选、近期操作及下载历史命中数量。这些信息可能涉及隐私，请先检查再分享。日志不会自动上传。',
+      notice_export_redacted_log: '脱敏日志省略目标链接、关键词、命名规则、筛选日期及方案和合集标识，保留任务时间、计数和错误码。公开分享前仍建议检查。',
+      msg_export_log_started: '已请求浏览器下载日志。', msg_export_log_failed: '无法发起日志下载，请重试。',
       github: 'GitHub 项目地址',
       label_history: '下载记录', hint_history: '记录用于“跳过已下载过的文件”，按 投稿 ID + 文件 ID 识别。', label_tips: '使用提示',
       tip1: '推荐 <b>Tampermonkey</b>。如需按文件夹保存，请在 Tampermonkey 设置的“下载 BETA”中选择 <b>浏览器 API</b>。',
@@ -192,6 +202,10 @@
       label_preview: 'Name preview', label_dl_settings: 'Download settings', concurrent: 'Concurrent', skip_downloaded: 'Skip already downloaded files', download_mode: 'Download mode', download_mode_file: 'Download files', download_mode_post: 'Archive by post', download_mode_all: 'Archive all', label_template_archive: 'Archive filename pattern', inner_template: 'Files inside archive',
       btn_download: 'Start download', btn_pause: 'Pause', btn_resume: 'Resume', btn_stop: 'Stop', btn_retry: 'Retry failed', btn_clear_history: 'Clear history', dl_not_started: 'Download has not started',
       label_export: 'Export', btn_copy: 'Copy filtered links', hint_copy: 'One line per file: URL + Tab + expected save path. Direct links may expire; Fantia / Fanbox / Patreon usually also require an active login.',
+      btn_export_log: 'Export full log', btn_export_redacted_log: 'Export redacted log', hint_export_log: 'Reproduce the issue, then export before refreshing or closing this page. Includes up to {n} recent events from this page, plus a separate summary of the latest failure.',
+      notice_export_log: 'The log includes the target link (including query parameters), keywords, filename template, dates, plan and collection filters, recent actions, and download-history match counts in plain text. Review it for sensitive information before sharing. It is not uploaded automatically.',
+      notice_export_redacted_log: 'The redacted log omits target links, keywords, filename templates, filter dates, and plan and collection identifiers. It keeps task timestamps, counts, and error codes. Review it before sharing publicly.',
+      msg_export_log_started: 'Log download requested.', msg_export_log_failed: 'Could not start the log download. Please try again.',
       github: 'GitHub repository',
       label_history: 'Download history', hint_history: 'Used by “Skip already downloaded files”, keyed by post ID + file ID.', label_tips: 'Tips',
       tip1: 'Recommended: <b>Tampermonkey</b>. To keep folder structure, set Download BETA → mode to <b>Browser API</b>.',
@@ -2557,6 +2571,7 @@ function defaultTemplateFor(site) {
     crawling: false,
     crawlProgress: { done: 0, total: 0 },
     crawlAbort: null,
+    crawlDiagnostic: null,
     csrfToken: '',
     pawPostHints: new Map(),
     dl: null,
@@ -2634,6 +2649,7 @@ function defaultTemplateFor(site) {
     }
 
     if ((response.status === 429 || response.status >= 500) && attempt < 4) {
+      recordRequestRetry(options.signal, 'patreon', response.status, attempt);
       log(t('msg_busy_http_site', { site: 'Patreon', status: response.status, seconds: 4 * attempt }), 'warn');
       await sleepAbortable(4000 * attempt, options.signal);
       return requestPatreon(pathOrUrl, options, attempt + 1);
@@ -3513,6 +3529,7 @@ function defaultTemplateFor(site) {
     }
 
     if ((response.status === 429 || response.status >= 500) && attempt < 4) {
+      recordRequestRetry(options.signal, 'fantia', response.status, attempt);
       log(t('msg_busy_http', { status: response.status, seconds: 4 * attempt }), 'warn');
       await sleepAbortable(4000 * attempt, options.signal);
       return requestFantia(url, options, attempt + 1);
@@ -3561,6 +3578,7 @@ function defaultTemplateFor(site) {
     }
 
     if ((response.status === 429 || response.status >= 500) && attempt < 4) {
+      recordRequestRetry(options.signal, 'fanbox', response.status, attempt);
       log(t('msg_busy_http_site', { site: 'Fanbox', status: response.status, seconds: 4 * attempt }), 'warn');
       await sleepAbortable(4000 * attempt, options.signal);
       return requestFanbox(pathOrUrl, options, attempt + 1);
@@ -3643,6 +3661,7 @@ function defaultTemplateFor(site) {
       throw error;
     }
     if ((response.status === 429 || response.status >= 500) && attempt < 4) {
+      recordRequestRetry(options.signal, 'pawchive', response.status, attempt);
       log(t('msg_busy_http_site', { site: 'Pawchive', status: response.status, seconds: 4 * attempt }), 'warn');
       await sleepAbortable(4000 * attempt, options.signal);
       return requestPawchive(pathOrUrl, options, attempt + 1);
@@ -4707,6 +4726,7 @@ function defaultTemplateFor(site) {
       if (unlocked.has(String(plan.id))) selectedLabels.push(plan.name || plan.id);
     }
     state.planAutoTried = key;
+    if (prev !== next) recordFilterChange('autoPlans');
     log(t('msg_auto_plans', { labels: selectedLabels.join(IS_EN ? ', ' : '、') || t('free_content') }), 'ok');
     return true;
   }
@@ -4729,6 +4749,7 @@ function defaultTemplateFor(site) {
     syncTargetWithCurrentPage(true);
     let target = parseTarget(settings.target);
     if (!target) {
+      recordDiagnostic('crawl.invalid_target', { target: settings.target });
       log(t('msg_need_target', { site: siteLabel(PAGE_SITE) }), 'bad');
       return;
     }
@@ -4736,6 +4757,7 @@ function defaultTemplateFor(site) {
     let site = targetSite(target);
     maybePreferSiteTemplate(site);
     if (PAGE_SITE !== site) {
+      recordDiagnostic('crawl.cross_site_target', { target: settings.target });
       log(t('msg_cross_site', { page: siteLabel(PAGE_SITE), target: siteLabel(site) }), 'bad');
       settings.target = targetFromLocation() || '';
       rememberTargetForSite(PAGE_SITE, settings.target);
@@ -4753,7 +4775,9 @@ function defaultTemplateFor(site) {
     applyFilters();
     renderButtons();
     clearLog();
+    const diagnostic = state.crawlDiagnostic = beginDiagnosticTask('crawl.start', { ...diagnosticFilterState(), inputs: diagnosticInputs(), config: diagnosticConfig() });
 
+    let phase = 'target';
     try {
       let cards;
       if (target.postId && settings.scope === 'post') {
@@ -4783,6 +4807,8 @@ function defaultTemplateFor(site) {
         const toMs = settings.dateTo ? dateInputToMs(settings.dateTo, true) : null;
         // List APIs are newest-first; stop paging after crossing the lower bound.
         const stopBeforeMs = fromMs == null ? null : (fromMs - DAY);
+        phase = 'list';
+        recordTaskDiagnostic(diagnostic, 'crawl.list_start', { fromMs, toMs, stopBeforeMs });
         const allCards = await listPosts(ownerId, controller.signal, (page, total) => {
           setStatus(t('msg_list_page', { page, total }));
           state.crawlProgress.total = Math.max(state.crawlProgress.total, Number(total) || 0);
@@ -4812,10 +4838,12 @@ function defaultTemplateFor(site) {
           }
         }
         log(`${t('msg_found_posts', { total: allCards.length })}${allCards.length !== cards.length ? t('msg_preskip', { n: allCards.length - cards.length }) : ''}`);
+        recordTaskDiagnostic(diagnostic, 'crawl.list', { found: allCards.length, selected: cards.length });
         state.crawlProgress.total = cards.length;
         renderCrawlProgress();
       }
 
+      phase = 'posts';
       state.crawlProgress.total = cards.length;
       renderCrawlProgress();
       for (let i = 0; i < cards.length; i += 1) {
@@ -4831,22 +4859,30 @@ function defaultTemplateFor(site) {
           if (i % 3 === 0 || i === cards.length - 1) applyFilters();
         } catch (error) {
           if (controller.signal.aborted) break;
+          rememberDiagnosticFailure(diagnostic, recordTaskDiagnostic(diagnostic, 'crawl.post_failed', { index: i + 1, ...diagnosticError(error) }));
           log(t('msg_post_fail', { id, error: error.message }), 'bad');
         }
       }
 
       applyFilters();
       const result = state.filtered;
+      finishDiagnosticTask(diagnostic, 'crawl.finish', { stopped: controller.signal.aborted, posts: result.posts, files: result.items.length, locked: result.locked, streamOnly: result.streamOnly, ...diagnosticFilterState(), config: diagnosticConfig() });
       log(controller.signal.aborted ? t('msg_crawl_stopped') : t('msg_crawl_done', { posts: result.posts, files: result.items.length }), controller.signal.aborted ? 'warn' : 'ok');
       if (result.locked) log(t('msg_crawl_locked', { n: result.locked }), 'warn');
       if (result.streamOnly) log(t('msg_crawl_stream', { n: result.streamOnly }), 'warn');
     } catch (error) {
+      if (controller.signal.aborted) finishDiagnosticTask(diagnostic, 'crawl.stopped', { phase });
+      else {
+        const failure = recordTaskDiagnostic(diagnostic, 'crawl.failed', { phase, ...diagnosticError(error) });
+        rememberDiagnosticFailure(diagnostic, failure, failure);
+      }
       if (error.name !== 'AbortError') log(t('msg_crawl_fail', { error: error.message }), 'bad');
     } finally {
       state.crawling = false;
       state.crawlProgress.done = state.crawlProgress.total;
       renderCrawlProgress();
       state.crawlAbort = null;
+      state.crawlDiagnostic = null;
       setStatus(state.filtered.items.length ? t('msg_ready_files', { n: state.filtered.items.length }) : t('msg_no_downloadable'));
       renderButtons();
       if (!controller.signal.aborted && state.filtered.items.length) switchTab('download');
@@ -4854,7 +4890,10 @@ function defaultTemplateFor(site) {
   }
 
   function stopCrawl() {
-    if (state.crawlAbort) state.crawlAbort.abort();
+    if (state.crawlAbort) {
+      recordTaskDiagnostic(state.crawlDiagnostic, 'crawl.stop_requested');
+      state.crawlAbort.abort();
+    }
   }
 
   function applyFilters() {
@@ -4869,24 +4908,40 @@ function defaultTemplateFor(site) {
 
   function startDownload() {
     if (!hasNativeDownload()) {
+      const diagnostic = beginDiagnosticTask('download.api_unavailable', { inputs: diagnosticInputs(), config: diagnosticConfig() });
+      rememberDiagnosticFailure(diagnostic, diagnostic.start, diagnostic.start);
       log(t('msg_no_download_api'), 'bad');
       return;
     }
     if (state.crawling) return;
     const all = state.filtered.items.slice();
     if (!all.length) {
+      recordDiagnostic('download.empty', { ...diagnosticFilterState(), inputs: diagnosticInputs(), config: diagnosticConfig() });
       log(t('msg_no_files'), 'warn');
       return;
     }
     const mode = archiveScope(settings.template);
     const groups = archiveGroups(all);
-    const queue = groups.map((group) => ({ ...group, item: group.members[0], members: group.members.filter((item) => !(settings.skipDownloaded && state.history.has(item.key))) }))
-      .filter((group) => group.members.length);
+    const queue = [];
+    const zipGroups = [];
+    let skippedMembers = 0;
+    let partiallySkippedZips = 0;
+    for (const [index, group] of groups.entries()) {
+      const members = group.members.filter((item) => !(settings.skipDownloaded && state.history.has(item.key)));
+      const skippedByHistory = group.members.length - members.length;
+      skippedMembers += skippedByHistory;
+      if (mode !== 'none' && skippedByHistory && members.length) partiallySkippedZips += 1;
+      const groupIndex = index + 1;
+      if (mode !== 'none' && zipGroups.length < DIAGNOSTIC_ARCHIVE_LIMIT) {
+        zipGroups.push({ groupIndex, totalMembers: group.members.length, queuedMembers: members.length, skippedByHistory });
+      }
+      if (members.length) queue.push({ ...group, members, groupIndex, attempts: 0 });
+    }
     const skippedGroups = groups.length - queue.length;
     state.dl = {
       running: true,
       paused: false,
-      queue: queue.map((group) => ({ ...group, attempts: 0 })),
+      queue,
       active: new Map(),
       done: 0,
       skipped: mode === 'none' ? all.length - queue.length : skippedGroups,
@@ -4894,6 +4949,13 @@ function defaultTemplateFor(site) {
       total: mode === 'none' ? all.length : groups.length,
       startedAt: Date.now(),
     };
+    state.dl.diagnostic = beginDiagnosticTask('download.start', {
+      queued: queue.length, skipped: state.dl.skipped, skipDownloaded: Boolean(settings.skipDownloaded),
+      template: settings.template, archive: mode !== 'none', concurrency: mode !== 'none' ? 1 : Math.min(Math.max(Number(settings.concurrency) || 1, 1), 6),
+      historyEntries: state.history.size, totalMembers: all.length, skippedMembers,
+      ...(mode !== 'none' ? { zipGroups, omittedZipGroups: groups.length - zipGroups.length, partiallySkippedZips } : {}),
+      inputs: diagnosticInputs(), config: diagnosticConfig(),
+    });
     log(`${mode !== 'none' ? t('msg_archive_start', { n: queue.length }) : t('msg_start_download', { n: queue.length })}${state.dl.skipped ? t('msg_skip_downloaded', { n: state.dl.skipped }) : ''}`);
     switchTab('download');
     pump();
@@ -4914,6 +4976,7 @@ function defaultTemplateFor(site) {
         progressTimer = 0;
       }
       const seconds = Math.round((Date.now() - dl.startedAt) / 1000);
+      finishDiagnosticTask(dl.diagnostic, 'download.finish', { done: dl.done, failed: dl.failed.length, skipped: dl.skipped, seconds });
       log(t('msg_download_end', { done: dl.done, failed: dl.failed.length, skipped: dl.skipped, seconds }), dl.failed.length ? 'warn' : 'ok');
       setStatus(dl.failed.length ? t('msg_download_end_fail', { n: dl.failed.length }) : t('msg_download_all_done'));
     }
@@ -5080,7 +5143,7 @@ function defaultTemplateFor(site) {
     dl.active.set(item.key, active);
     task.attempts += 1;
 
-    const finish = (ok, error) => {
+    const finish = (ok, error, diagnosticCause = error) => {
       if (state.dl !== dl || !dl.active.has(item.key)) return;
       dl.active.delete(item.key);
       if (active.archiveUrl) { try { URL.revokeObjectURL(active.archiveUrl); } catch (_) { /* ignore */ } active.archiveUrl = ''; }
@@ -5089,11 +5152,14 @@ function defaultTemplateFor(site) {
         for (const member of (task.members || [item])) state.history.add(member.key);
         saveHistory();
       } else {
-      const code = error && error.error;
-      const permanent = ['not_whitelisted', 'not_enabled', 'not_permitted', 'not_supported', 'USER_CANCELED', 'FILE_ACCESS_DENIED', 'FILE_NO_SPACE', 'FILE_NAME_TOO_LONG'].includes(code);
-        if (!permanent && task.attempts < 3 && dl.running) {
+        const code = error && error.error;
+        const permanent = ['not_whitelisted', 'not_enabled', 'not_permitted', 'not_supported', 'USER_CANCELED', 'FILE_ACCESS_DENIED', 'FILE_NO_SPACE', 'FILE_NAME_TOO_LONG'].includes(code);
+        const retrying = !permanent && task.attempts < 3 && dl.running;
+        const failure = recordTaskDiagnostic(dl.diagnostic, 'download.attempt_failed', { groupIndex: task.groupIndex, attempt: task.attempts, retrying, phase: active.archiveBuilding ? 'archive' : 'transfer', ...diagnosticError(diagnosticCause) });
+        if (retrying) {
           dl.queue.push(task);
         } else {
+          if (dl.running) rememberDiagnosticFailure(dl.diagnostic, failure);
           dl.failed.push({ task, name, reason: describeDownloadError(error) });
           log(t('msg_download_fail_item', { name, reason: describeDownloadError(error) }), 'bad');
         }
@@ -5133,9 +5199,9 @@ function defaultTemplateFor(site) {
         }
         active.archiveBuilding = false;
         active.handle = startNativeDownload(details);
-      }).catch((error) => finish(false, { error: error.message || error }));
+      }).catch((error) => finish(false, { error: error.message || error }, error));
     } catch (error) {
-      finish(false, { error: error.message });
+      finish(false, { error: error.message }, error);
     }
   }
 
@@ -5143,6 +5209,7 @@ function defaultTemplateFor(site) {
     const dl = state.dl;
     if (!dl || !dl.running) return;
     dl.paused = !dl.paused;
+    recordTaskDiagnostic(dl.diagnostic, dl.paused ? 'download.paused' : 'download.resumed');
     log(dl.paused ? t('msg_paused') : t('msg_resumed'), 'warn');
     pump();
   }
@@ -5150,6 +5217,7 @@ function defaultTemplateFor(site) {
   function stopDownload() {
     const dl = state.dl;
     if (!dl || !dl.running) return;
+    finishDiagnosticTask(dl.diagnostic, 'download.stopped', { done: dl.done, failed: dl.failed.length, active: dl.active.size, queued: dl.queue.length });
     dl.running = false;
     for (const active of dl.active.values()) {
       try {
@@ -5173,6 +5241,9 @@ function defaultTemplateFor(site) {
     dl.running = true;
     dl.paused = false;
     dl.startedAt = Date.now();
+    dl.diagnostic = beginDiagnosticTask('download.retry', {
+      parentTaskId: dl.diagnostic.id, queued: tasks.length, inputs: diagnosticInputs(), config: diagnosticConfig(),
+    });
     log(t('msg_retry', { n: tasks.length }));
     pump();
   }
@@ -5585,6 +5656,12 @@ function defaultTemplateFor(site) {
               <div>
                 <button class="btn ghost" id="fdl-copy" type="button">${escapeHtml(t('btn_copy'))}</button>
                 <div class="hint">${escapeHtml(t('hint_copy'))}</div>
+                <button class="btn ghost" id="fdl-export-log" type="button">${escapeHtml(t('btn_export_log'))}</button>
+                <button class="btn ghost" id="fdl-export-redacted-log" type="button">${escapeHtml(t('btn_export_redacted_log'))}</button>
+                <div class="hint">${escapeHtml(t('hint_export_log', { n: DIAGNOSTIC_LIMIT }))}</div>
+                <div class="hint">${escapeHtml(t('notice_export_log'))}</div>
+                <div class="hint">${escapeHtml(t('notice_export_redacted_log'))}</div>
+                <div class="hint" id="fdl-export-log-status" role="status"></div>
               </div>
             </div>
             <div class="row">
@@ -5791,18 +5868,23 @@ function defaultTemplateFor(site) {
       clearTimeout(targetTimer);
       targetTimer = setTimeout(refreshTarget, 650);
     });
+    $('fdl-target').addEventListener('change', () => recordDiagnostic('target.changed', { target: settings.target, valid: Boolean(parseTarget(settings.target)) }));
     root.querySelectorAll('input[name="fdl-scope"]').forEach((input) => input.addEventListener('change', () => {
       settings.scope = input.value;
       saveSettings();
       renderDateControls();
       applyFilters();
+      recordFilterChange('scope');
     }));
 
-    const bindFilter = (id, key) => $(id).addEventListener('input', () => {
-      settings[key] = $(id).value;
-      saveSettings();
-      applyFilters();
-    });
+    const bindFilter = (id, key) => {
+      $(id).addEventListener('input', () => {
+        settings[key] = $(id).value;
+        saveSettings();
+        applyFilters();
+      });
+      $(id).addEventListener('change', () => recordFilterChange(key));
+    };
     bindFilter('fdl-from', 'dateFrom');
     bindFilter('fdl-to', 'dateTo');
     bindFilter('fdl-keyword', 'keyword');
@@ -5826,6 +5908,7 @@ function defaultTemplateFor(site) {
       $('fdl-to').value = settings.dateTo;
       saveSettings();
       applyFilters();
+      recordFilterChange('datePreset');
     }));
 
     $('fdl-types').addEventListener('change', (event) => {
@@ -5834,6 +5917,7 @@ function defaultTemplateFor(site) {
       settings.types[input.dataset.type] = input.checked;
       saveSettings();
       applyFilters();
+      recordFilterChange('fileTypes');
     });
     $('fdl-plans').addEventListener('change', (event) => {
       const input = event.target.closest('[data-plan]');
@@ -5845,6 +5929,7 @@ function defaultTemplateFor(site) {
       markPlanSelectionManual();
       saveSettings();
       applyFilters();
+      recordFilterChange('plans');
     });
     root.querySelectorAll('[data-plans]').forEach((button) => button.addEventListener('click', () => {
       settings.excludedPlans = button.dataset.plans === 'all'
@@ -5854,6 +5939,7 @@ function defaultTemplateFor(site) {
       saveSettings();
       renderPlans();
       applyFilters();
+      recordFilterChange('plans');
     }));
     $('fdl-collections').addEventListener('change', (event) => {
       const input = event.target.closest('[data-collection]');
@@ -5865,6 +5951,7 @@ function defaultTemplateFor(site) {
       state.collectionManual = true;
       saveSettings();
       applyFilters();
+      recordFilterChange('collections');
     });
     root.querySelectorAll('[data-collections]').forEach((button) => button.addEventListener('click', () => {
       settings.excludedCollections = button.dataset.collections === 'all'
@@ -5874,6 +5961,7 @@ function defaultTemplateFor(site) {
       saveSettings();
       renderCollections();
       applyFilters();
+      recordFilterChange('collections');
     }));
 
     $('fdl-delay').addEventListener('change', () => {
@@ -5887,6 +5975,7 @@ function defaultTemplateFor(site) {
       renderTemplateWarning();
       schedulePreview();
     });
+    $('fdl-template').addEventListener('change', recordTemplateChange);
     $('fdl-date-format').addEventListener('input', () => {
       settings.dateFormat = $('fdl-date-format').value || DEFAULT_SETTINGS.dateFormat;
       saveSettings();
@@ -5909,6 +5998,7 @@ function defaultTemplateFor(site) {
     $('fdl-skip').addEventListener('change', () => {
       settings.skipDownloaded = $('fdl-skip').checked;
       saveSettings();
+      recordDiagnostic('download.skip_changed', { enabled: settings.skipDownloaded });
     });
 
     $('fdl-crawl').addEventListener('click', crawl);
@@ -5918,12 +6008,19 @@ function defaultTemplateFor(site) {
     $('fdl-stop').addEventListener('click', stopDownload);
     $('fdl-retry').addEventListener('click', retryFailed);
     $('fdl-copy').addEventListener('click', copyLinks);
+    $('fdl-export-log').addEventListener('click', () => exportDiagnosticLog(false));
+    $('fdl-export-redacted-log').addEventListener('click', () => exportDiagnosticLog(true));
     const clearHistory = () => {
       if (!state.history.size) {
+        recordDiagnostic('history.clear_ignored');
         log(t('msg_no_history'));
         return;
       }
-      if (!confirm(t('msg_confirm_clear_history', { n: state.history.size }))) return;
+      if (!confirm(t('msg_confirm_clear_history', { n: state.history.size }))) {
+        recordDiagnostic('history.clear_cancelled');
+        return;
+      }
+      recordDiagnostic('history.cleared', { entries: state.history.size });
       state.history.clear();
       gmSet(HISTORY_KEY, []);
       renderHistory();
@@ -5944,6 +6041,7 @@ function defaultTemplateFor(site) {
     input.setSelectionRange(start + token.length, start + token.length);
     settings.template = input.value;
     saveSettings();
+    recordTemplateChange();
     renderTemplateWarning();
     schedulePreview();
   }
@@ -6183,6 +6281,7 @@ function defaultTemplateFor(site) {
       }
       renderTargetInfo();
     } catch (error) {
+      recordDiagnostic('target.refresh_failed', diagnosticError(error));
       renderTargetInfo(t('msg_temp_unrecognized', { error: error.message }));
     }
   }
@@ -6454,6 +6553,174 @@ function defaultTemplateFor(site) {
     if (ui) ui.$('fdl-log').innerHTML = '';
   }
 
+  // Record only selected diagnostic fields; never copy raw log text or error details.
+  function recordDiagnostic(event, data = {}) {
+    if (diagnosticEvents.length >= DIAGNOSTIC_LIMIT) {
+      diagnosticEvents.shift();
+      droppedDiagnosticEvents += 1;
+    }
+    const entry = { time: new Date().toISOString(), event, ...data };
+    diagnosticEvents.push(entry);
+    return entry;
+  }
+
+  function beginDiagnosticTask(event, data) {
+    const id = `${event.split('.')[0]}-${++diagnosticTaskSequence}`;
+    return { id, start: recordDiagnostic(event, { ...data, taskId: id }) };
+  }
+
+  function recordTaskDiagnostic(task, event, data = {}) {
+    return recordDiagnostic(event, task ? { ...data, taskId: task.id } : data);
+  }
+
+  function recordRequestRetry(signal, source, status, attempt) {
+    const task = signal && signal === state.crawlAbort?.signal ? state.crawlDiagnostic : null;
+    recordTaskDiagnostic(task, 'request.retry_http', { source, status, attempt });
+  }
+
+  function rememberDiagnosticFailure(task, failure, result = null) {
+    // Keep the starting configuration without duplicating potentially hundreds of ZIP rows.
+    const { zipGroups, omittedZipGroups, ...start } = task.start;
+    latestDiagnosticFailure = { taskId: task.id, start, failure, result };
+  }
+
+  function finishDiagnosticTask(task, event, data) {
+    const result = recordTaskDiagnostic(task, event, data);
+    if (task && latestDiagnosticFailure?.taskId === task.id) latestDiagnosticFailure.result = result;
+  }
+
+  function diagnosticFilterState() {
+    const singlePost = settings.scope === 'post';
+    const from = !singlePost && settings.dateFrom ? dateInputToMs(settings.dateFrom, false) : null;
+    const to = !singlePost && settings.dateTo ? dateInputToMs(settings.dateTo, true) : null;
+    return {
+      singlePost,
+      hasStartDate: from != null,
+      hasEndDate: to != null,
+      reversedDateRange: from != null && to != null && from > to,
+      hasIncludeKeywords: splitWords(settings.keyword).length > 0,
+      hasExcludeKeywords: splitWords(settings.excludeKeyword).length > 0,
+      enabledTypes: Object.keys(DEFAULT_SETTINGS.types).filter((type) => settings.types[type]),
+      excludedPlans: settings.excludedPlans.length,
+      excludedCollections: settings.excludedCollections.length,
+      crawledPosts: state.order.length,
+      matchedPosts: state.filtered.matchedPosts,
+      eligibleFiles: state.filtered.items.length,
+    };
+  }
+
+  function diagnosticInputs() {
+    return {
+      target: settings.target,
+      keyword: settings.keyword,
+      excludeKeyword: settings.excludeKeyword,
+      template: settings.template,
+    };
+  }
+
+  function diagnosticConfig() {
+    return {
+      scope: settings.scope,
+      dateFrom: settings.dateFrom,
+      dateTo: settings.dateTo,
+      dateTimeZone: 'Asia/Tokyo',
+      enabledTypes: Object.keys(DEFAULT_SETTINGS.types).filter((type) => settings.types[type]),
+      excludedPlans: settings.excludedPlans.map((id) => ({ id, name: id === FREE_PLAN_KEY ? t('free_plan_chip') : state.plans.get(id)?.name || null })),
+      excludedCollections: settings.excludedCollections.map((id) => ({ id, title: id === COLLECTION_NONE_KEY ? t('collection_none') : state.collections.get(id)?.title || null })),
+      manualPlanSelection: state.planManual,
+      manualCollectionSelection: state.collectionManual,
+      dateFormat: settings.dateFormat,
+      requestDelayMs: settings.requestDelay,
+      skipDownloaded: Boolean(settings.skipDownloaded),
+    };
+  }
+
+  function recordFilterChange(setting) {
+    const data = { setting, ...diagnosticFilterState(), config: diagnosticConfig() };
+    if (setting === 'keyword' || setting === 'excludeKeyword') data.value = settings[setting];
+    recordDiagnostic('filter.changed', data);
+  }
+
+  function recordTemplateChange() {
+    recordDiagnostic('download.template_changed', { template: settings.template, archive: archiveScope(settings.template) !== 'none' });
+  }
+
+  function diagnosticError(error) {
+    const value = error && (error.error || error.message || error);
+    const http = typeof value === 'string' && /^HTTP ([1-5][0-9]{2}|0)(?=\s|$)/.exec(value);
+    if (http) return { code: 'HTTP', status: Number(http[1]) };
+    const codes = [
+      'timeout', 'network error', 'not_whitelisted', 'not_enabled', 'not_permitted', 'not_supported', 'not_succeeded',
+      'USER_CANCELED', 'FILE_ACCESS_DENIED', 'FILE_NO_SPACE', 'FILE_NAME_TOO_LONG', 'FILE_FAILED',
+      'NETWORK_FAILED', 'NETWORK_TIMEOUT', 'NETWORK_DISCONNECTED', 'SERVER_BAD_CONTENT', 'SERVER_FORBIDDEN',
+      'SERVER_UNAUTHORIZED', 'SERVER_FAILED',
+    ];
+    if (codes.includes(value)) return { code: value };
+    const name = error && error.name;
+    return { code: ['AbortError', 'TypeError', 'SyntaxError', 'RangeError', 'TimeoutError', 'NetworkError'].includes(name) ? name : 'UNKNOWN' };
+  }
+
+  function redactDiagnosticReport(report) {
+    // Only these string fields are generated from fixed labels, timestamps or task IDs.
+    const safeText = new Set(['fanlootVersion', 'runtime', 'site', 'uiLanguage', 'exportedAt', 'time', 'event', 'taskId', 'parentTaskId', 'source', 'phase', 'code', 'setting', 'scope', 'dateTimeZone', 'enabledTypes']);
+    const privateFields = new Set(['currentInputs', 'inputs', 'fromMs', 'toMs', 'stopBeforeMs']);
+    const redact = (value, key) => {
+      if (privateFields.has(key)) return undefined;
+      if (typeof value === 'string') return safeText.has(key) ? value : undefined;
+      if (Array.isArray(value)) {
+        if (key === 'excludedPlans' || key === 'excludedCollections') return value.length;
+        return value.map((item) => redact(item, key)).filter((item) => item !== undefined);
+      }
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).flatMap(([name, item]) => {
+          const redacted = redact(item, name);
+          return redacted === undefined ? [] : [[name, redacted]];
+        }));
+      }
+      return value;
+    };
+    return redact(report);
+  }
+
+  function exportDiagnosticLog(redacted) {
+    const status = ui.$('fdl-export-log-status');
+    const notice = t(redacted ? 'notice_export_redacted_log' : 'notice_export_log');
+    if (!redacted && !confirm(notice)) return;
+    let url;
+    let link;
+    try {
+      const exportedAt = new Date().toISOString();
+      const report = {
+        schemaVersion: 4,
+        fanlootVersion: FANLOOT_VERSION,
+        runtime: IS_EXT ? 'extension' : 'userscript',
+        site: PAGE_SITE,
+        uiLanguage: IS_EN ? 'en' : 'zh',
+        exportedAt,
+        currentInputs: diagnosticInputs(),
+        currentConfig: diagnosticConfig(),
+        droppedEvents: droppedDiagnosticEvents,
+        latestFailure: latestDiagnosticFailure,
+        events: diagnosticEvents,
+      };
+      const output = { notice, redacted, ...(redacted ? redactDiagnosticReport(report) : report) };
+      url = URL.createObjectURL(new Blob([JSON.stringify(output, null, 2) + '\n'], { type: 'application/json' }));
+      link = document.createElement('a');
+      link.href = url;
+      link.download = `fanloot-diagnostics-${redacted ? 'redacted-' : ''}${exportedAt.replace(/[:.]/g, '-')}.json`;
+      link.hidden = true;
+      ui.root.appendChild(link);
+      link.click();
+      status.textContent = t('msg_export_log_started');
+    } catch (error) {
+      recordDiagnostic('log.export_failed', diagnosticError(error));
+      status.textContent = t('msg_export_log_failed');
+    } finally {
+      if (link) link.remove();
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+  }
+
   function log(message, level = '') {
     console.log(`[FanLoot] ${message}`);
     if (!ui) return;
@@ -6471,6 +6738,7 @@ function defaultTemplateFor(site) {
       .filter((item) => item.url)
       .map((item) => `${item.url}\t${buildPath(item, settings)}`);
     if (!lines.length) {
+      recordDiagnostic('links.copy_empty', diagnosticFilterState());
       log(t('msg_no_copy'), 'warn');
       return;
     }
@@ -6478,9 +6746,11 @@ function defaultTemplateFor(site) {
     try {
       if (typeof GM_setClipboard === 'function') GM_setClipboard(text, 'text');
       else await navigator.clipboard.writeText(text);
+      recordDiagnostic('links.copied', { count: lines.length });
       log(t('msg_copied', { n: lines.length }), 'ok');
       setStatus(t('msg_copied', { n: lines.length }));
     } catch (error) {
+      recordDiagnostic('links.copy_failed', diagnosticError(error));
       log(t('msg_copy_fail', { error: error.message }), 'bad');
     }
   }
@@ -6497,6 +6767,7 @@ function defaultTemplateFor(site) {
     }
     try {
       mountUI();
+      recordDiagnostic('ui.ready');
     } catch (error) {
       console.error('[FanLoot] UI initialization failed', error);
       const host = document.getElementById('fanloot-downloader');
