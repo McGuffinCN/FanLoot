@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FanLoot | 全能赞助平台下载器
 // @namespace    https://guff.in/
-// @version      1.7.13
+// @version      1.7.15
 // @description  批量下载 Fantia / pixivFANBOX / Patreon / Pawchive 作者投稿中的图片、视频、音频、附件与正文网盘链接；支持日期范围、订阅方案、合集筛选、文件类型筛选与自定义文件名规则。
 // @author       McGuffin
 // @match        https://fantia.jp/*
@@ -86,7 +86,7 @@
 
   const UI_LANG = detectUiLang();
   const IS_EN = UI_LANG === 'en';
-  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.13';
+  const FANLOOT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '1.7.15';
   const DIAGNOSTIC_LIMIT = 100;
   const DIAGNOSTIC_ARCHIVE_LIMIT = 300;
   const diagnosticEvents = [];
@@ -111,6 +111,8 @@
       label_types: '文件类型', label_delay: '请求间隔', hint_delay: '毫秒。作品很多时建议 600 以上，降低被限流概率。',
       btn_crawl: '开始抓取', btn_crawl_stop: '停止抓取', btn_next: '下一步',
       label_template: '文件名规则', label_template_small: '用 / 建文件夹', hint_template: '点击变量可插入到光标处；未使用 {ext} 时会自动补扩展名；使用 {.zip}/ 生成压缩包。', warning_multiple_zip: '一个命名规则只能使用一个 {.zip}/；第二个标记不会生效。',
+      label_zip_password: 'ZIP 密码（可选）', hint_zip_password: '留空则不加密。填写后，本次生成的所有 ZIP 都使用 AES-256，包内文件名仍可见。',
+      err_zip_crypto: '无法加密 ZIP：浏览器的加密功能不可用。未生成未加密的压缩包。', err_zip_size: '加密 ZIP 超出当前打包支持的大小或文件数限制，请分包后重试。',
       label_date_format: '日期格式', label_date_format_small: '用于 {date}', hint_date_format: '可用 YYYY、YY、MM、DD、HH、mm、ss，例如 YYYYMMDD 或 YYYY-MM-DD_HH-mm。',
       label_preview: '命名预览', label_dl_settings: '下载设置', concurrent: '同时下载', skip_downloaded: '跳过已下载过的文件', download_mode: '下载方式', download_mode_file: '逐文件下载', download_mode_post: '按帖子打包', download_mode_all: '全部打包', label_template_archive: '压缩包命名规则', inner_template: '包内文件名规则',
       btn_download: '开始下载', btn_pause: '暂停', btn_resume: '继续', btn_stop: '停止', btn_retry: '重试失败', btn_clear_history: '清除记录', dl_not_started: '尚未开始下载',
@@ -196,6 +198,8 @@
       label_types: 'File types', label_delay: 'Request interval', hint_delay: 'ms. For large libraries, use 600+ to reduce rate limiting.',
       btn_crawl: 'Start crawl', btn_crawl_stop: 'Stop crawl', btn_next: 'Next',
       label_template: 'Filename pattern', label_template_small: 'Use / for folders', hint_template: 'Click a variable to insert it; if {ext} is omitted, the extension is added automatically; use {.zip}/ to create an archive.', warning_multiple_zip: 'A naming rule can use only one {.zip}/; the second marker has no effect.',
+      label_zip_password: 'ZIP password (optional)', hint_zip_password: 'Leave blank for no encryption. A password applies AES-256 to all ZIPs in this batch. Filenames remain visible.',
+      err_zip_crypto: 'Could not encrypt the ZIP: browser cryptography is unavailable. No unencrypted archive was created.', err_zip_size: 'The encrypted ZIP exceeds the supported size or file count. Split it into smaller archives and try again.',
       label_date_format: 'Date format', label_date_format_small: 'For {date}', hint_date_format: 'Supports YYYY, YY, MM, DD, HH, mm, ss — e.g. YYYYMMDD or YYYY-MM-DD_HH-mm.',
       label_preview: 'Name preview', label_dl_settings: 'Download settings', concurrent: 'Concurrent', skip_downloaded: 'Skip already downloaded files', download_mode: 'Download mode', download_mode_file: 'Download files', download_mode_post: 'Archive by post', download_mode_all: 'Archive all', label_template_archive: 'Archive filename pattern', inner_template: 'Files inside archive',
       btn_download: 'Start download', btn_pause: 'Pause', btn_resume: 'Resume', btn_stop: 'Stop', btn_retry: 'Retry failed', btn_clear_history: 'Clear history', dl_not_started: 'Download has not started',
@@ -884,6 +888,8 @@ function defaultTemplateFor(site) {
     const count = (String(settings.template || '').match(/\{\.zip\}\//gi) || []).length;
     warning.hidden = count < 2;
     warning.textContent = count < 2 ? '' : t('warning_multiple_zip');
+    ui.$('fdl-zip-password-row').hidden = count === 0;
+    if (!count) ui.$('fdl-zip-password').value = '';
   }
 
   function archiveScope(template = settings.template) {
@@ -4917,7 +4923,7 @@ function defaultTemplateFor(site) {
       log(t('msg_no_download_api'), 'bad');
       return;
     }
-    if (state.crawling) return;
+    if (state.crawling || state.dl?.running) return;
     const all = state.filtered.items.slice();
     if (!all.length) {
       recordDiagnostic('download.empty', { ...diagnosticFilterState(), inputs: diagnosticInputs(), config: diagnosticConfig() });
@@ -4942,9 +4948,19 @@ function defaultTemplateFor(site) {
       if (members.length) queue.push({ ...group, members, groupIndex, attempts: 0 });
     }
     const skippedGroups = groups.length - queue.length;
+    const passwordInput = ui?.$('fdl-zip-password');
+    const zipPassword = mode !== 'none' && queue.length ? (passwordInput?.value || '') : '';
+    if (zipPassword && !globalThis.crypto?.subtle) {
+      log(t('err_zip_crypto'), 'bad');
+      return;
+    }
+    if (zipPassword) passwordInput.value = '';
+    if (state.dl) state.dl.zipPassword = '';
     state.dl = {
       running: true,
       paused: false,
+      archiveSettings: mode === 'none' ? null : { ...settings },
+      zipPassword,
       queue,
       active: new Map(),
       done: 0,
@@ -4970,11 +4986,12 @@ function defaultTemplateFor(site) {
     if (!dl || !dl.running) return;
     startProgressTicker();
     if (!dl.paused) {
-      const limit = archiveScope(settings.template) !== 'none' ? 1 : Math.min(Math.max(Number(settings.concurrency) || 1, 1), 6);
+      const limit = dl.archiveSettings ? 1 : Math.min(Math.max(Number(settings.concurrency) || 1, 1), 6);
       while (dl.active.size < limit && dl.queue.length) launch(dl.queue.shift());
     }
     if (!dl.active.size && !dl.queue.length) {
       dl.running = false;
+      if (!dl.failed.length) dl.zipPassword = '';
       if (progressTimer) {
         clearInterval(progressTimer);
         progressTimer = 0;
@@ -5035,32 +5052,556 @@ function defaultTemplateFor(site) {
     return (crc ^ 0xffffffff) >>> 0;
   }
 
-  // Store-only ZIP keeps the implementation dependency-free and works in both runtimes.
-  async function makeZip(files) {
+  // Vendored zip.js 2.25.1: lib/core/streams/codecs/aes-hmac-sha1.js.
+  // PBKDF2 is provided by Web Crypto instead. Initialize the engine lazily.
+  let createZipAesEngine;
+  function zipAesEngine() {
+    if (createZipAesEngine) return createZipAesEngine;
+    /*
+     Copyright (c) 2026 Gildas Lormeau. All rights reserved.
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in
+     the documentation and/or other materials provided with the distribution.
+
+     3. The names of the authors may not be used to endorse or promote products
+     derived from this software without specific prior written permission.
+
+     THIS SOFTWARE IS PROVIDED ''AS IS'' AND ANY EXPRESSED OR IMPLIED WARRANTIES,
+     INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+     FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL JCRAFT,
+     INC. OR ANY CONTRIBUTORS TO THIS SOFTWARE BE LIABLE FOR ANY DIRECT, INDIRECT,
+     INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA,
+     OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+     LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+     NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+     EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+     */
+
+    const BLOCK_LENGTH = 16;
+    const ROUND_KEYS_LENGTH = 60;
+    const SHA1_BLOCK_LENGTH = 64;
+    const SHA1_DIGEST_LENGTH = 20;
+    const SHA1_SCHEDULE_LENGTH = 16;
+    const SHA1_LENGTH_OFFSET = 56;
+    const SHA1_PADDING = new Uint8Array([0x80]);
+    const SHA1_ZERO = new Uint8Array(1);
+    const SHA1_INITIAL_STATE = new Int32Array([0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]);
+    const HMAC_INNER_PADDING = 0x36;
+    const HMAC_OUTER_PADDING = 0x5c;
+    const S_BOX = new Uint8Array(256);
+    const T0 = new Int32Array(256);
+    const T1 = new Int32Array(256);
+    const T2 = new Int32Array(256);
+    const T3 = new Int32Array(256);
+
+    let tablesInitialized = false;
+
+
+    function createEngine(key, authenticationKey) {
+      initTables();
+      const roundKeys = new Int32Array(ROUND_KEYS_LENGTH);
+      const rounds = expandKey(key, roundKeys);
+      const keystream = new Int32Array(BLOCK_LENGTH / 4);
+      const hmac = createHmac(authenticationKey);
+      let counter0 = 0;
+      let counter1 = 0;
+      let counter2 = 0;
+      let counter3 = 0;
+      return {
+        process(data, decrypt) {
+          if (decrypt) {
+            hmac.update(data, 0, data.length);
+          }
+          encrypt(data);
+          if (!decrypt) {
+            hmac.update(data, 0, data.length);
+          }
+        },
+        digest() {
+          return hmac.digest();
+        }
+      };
+
+      function encrypt(data) {
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const length = data.length;
+        let offset = 0;
+        for (; offset + BLOCK_LENGTH <= length; offset += BLOCK_LENGTH) {
+          nextKeystream();
+          view.setInt32(offset, view.getInt32(offset) ^ keystream[0]);
+          view.setInt32(offset + 4, view.getInt32(offset + 4) ^ keystream[1]);
+          view.setInt32(offset + 8, view.getInt32(offset + 8) ^ keystream[2]);
+          view.setInt32(offset + 12, view.getInt32(offset + 12) ^ keystream[3]);
+        }
+        if (offset < length) {
+          nextKeystream();
+          for (let indexByte = 0; offset < length; offset++, indexByte++) {
+            data[offset] ^= keystream[indexByte >> 2] >>> (24 - 8 * (indexByte & 3));
+          }
+        }
+      }
+
+      function nextKeystream() {
+        counter0 = (counter0 + 1) | 0;
+        if (!counter0) {
+          counter1 = (counter1 + 1) | 0;
+          if (!counter1) {
+            counter2 = (counter2 + 1) | 0;
+            if (!counter2) {
+              counter3 = (counter3 + 1) | 0;
+            }
+          }
+        }
+        let s0 = swapBytes(counter0) ^ roundKeys[0];
+        let s1 = swapBytes(counter1) ^ roundKeys[1];
+        let s2 = swapBytes(counter2) ^ roundKeys[2];
+        let s3 = swapBytes(counter3) ^ roundKeys[3];
+        let t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[4];
+        let t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[5];
+        let t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[6];
+        let t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[7];
+        s0 = T0[t0 >>> 24] ^ T1[(t1 >>> 16) & 255] ^ T2[(t2 >>> 8) & 255] ^ T3[t3 & 255] ^ roundKeys[8];
+        s1 = T0[t1 >>> 24] ^ T1[(t2 >>> 16) & 255] ^ T2[(t3 >>> 8) & 255] ^ T3[t0 & 255] ^ roundKeys[9];
+        s2 = T0[t2 >>> 24] ^ T1[(t3 >>> 16) & 255] ^ T2[(t0 >>> 8) & 255] ^ T3[t1 & 255] ^ roundKeys[10];
+        s3 = T0[t3 >>> 24] ^ T1[(t0 >>> 16) & 255] ^ T2[(t1 >>> 8) & 255] ^ T3[t2 & 255] ^ roundKeys[11];
+        t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[12];
+        t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[13];
+        t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[14];
+        t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[15];
+        s0 = T0[t0 >>> 24] ^ T1[(t1 >>> 16) & 255] ^ T2[(t2 >>> 8) & 255] ^ T3[t3 & 255] ^ roundKeys[16];
+        s1 = T0[t1 >>> 24] ^ T1[(t2 >>> 16) & 255] ^ T2[(t3 >>> 8) & 255] ^ T3[t0 & 255] ^ roundKeys[17];
+        s2 = T0[t2 >>> 24] ^ T1[(t3 >>> 16) & 255] ^ T2[(t0 >>> 8) & 255] ^ T3[t1 & 255] ^ roundKeys[18];
+        s3 = T0[t3 >>> 24] ^ T1[(t0 >>> 16) & 255] ^ T2[(t1 >>> 8) & 255] ^ T3[t2 & 255] ^ roundKeys[19];
+        t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[20];
+        t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[21];
+        t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[22];
+        t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[23];
+        s0 = T0[t0 >>> 24] ^ T1[(t1 >>> 16) & 255] ^ T2[(t2 >>> 8) & 255] ^ T3[t3 & 255] ^ roundKeys[24];
+        s1 = T0[t1 >>> 24] ^ T1[(t2 >>> 16) & 255] ^ T2[(t3 >>> 8) & 255] ^ T3[t0 & 255] ^ roundKeys[25];
+        s2 = T0[t2 >>> 24] ^ T1[(t3 >>> 16) & 255] ^ T2[(t0 >>> 8) & 255] ^ T3[t1 & 255] ^ roundKeys[26];
+        s3 = T0[t3 >>> 24] ^ T1[(t0 >>> 16) & 255] ^ T2[(t1 >>> 8) & 255] ^ T3[t2 & 255] ^ roundKeys[27];
+        t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[28];
+        t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[29];
+        t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[30];
+        t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[31];
+        s0 = T0[t0 >>> 24] ^ T1[(t1 >>> 16) & 255] ^ T2[(t2 >>> 8) & 255] ^ T3[t3 & 255] ^ roundKeys[32];
+        s1 = T0[t1 >>> 24] ^ T1[(t2 >>> 16) & 255] ^ T2[(t3 >>> 8) & 255] ^ T3[t0 & 255] ^ roundKeys[33];
+        s2 = T0[t2 >>> 24] ^ T1[(t3 >>> 16) & 255] ^ T2[(t0 >>> 8) & 255] ^ T3[t1 & 255] ^ roundKeys[34];
+        s3 = T0[t3 >>> 24] ^ T1[(t0 >>> 16) & 255] ^ T2[(t1 >>> 8) & 255] ^ T3[t2 & 255] ^ roundKeys[35];
+        t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[36];
+        t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[37];
+        t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[38];
+        t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[39];
+        let indexKey = 40;
+        if (rounds > 10) {
+          s0 = T0[t0 >>> 24] ^ T1[(t1 >>> 16) & 255] ^ T2[(t2 >>> 8) & 255] ^ T3[t3 & 255] ^ roundKeys[40];
+          s1 = T0[t1 >>> 24] ^ T1[(t2 >>> 16) & 255] ^ T2[(t3 >>> 8) & 255] ^ T3[t0 & 255] ^ roundKeys[41];
+          s2 = T0[t2 >>> 24] ^ T1[(t3 >>> 16) & 255] ^ T2[(t0 >>> 8) & 255] ^ T3[t1 & 255] ^ roundKeys[42];
+          s3 = T0[t3 >>> 24] ^ T1[(t0 >>> 16) & 255] ^ T2[(t1 >>> 8) & 255] ^ T3[t2 & 255] ^ roundKeys[43];
+          t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[44];
+          t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[45];
+          t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[46];
+          t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[47];
+          indexKey = 48;
+        }
+        if (rounds > 12) {
+          s0 = T0[t0 >>> 24] ^ T1[(t1 >>> 16) & 255] ^ T2[(t2 >>> 8) & 255] ^ T3[t3 & 255] ^ roundKeys[48];
+          s1 = T0[t1 >>> 24] ^ T1[(t2 >>> 16) & 255] ^ T2[(t3 >>> 8) & 255] ^ T3[t0 & 255] ^ roundKeys[49];
+          s2 = T0[t2 >>> 24] ^ T1[(t3 >>> 16) & 255] ^ T2[(t0 >>> 8) & 255] ^ T3[t1 & 255] ^ roundKeys[50];
+          s3 = T0[t3 >>> 24] ^ T1[(t0 >>> 16) & 255] ^ T2[(t1 >>> 8) & 255] ^ T3[t2 & 255] ^ roundKeys[51];
+          t0 = T0[s0 >>> 24] ^ T1[(s1 >>> 16) & 255] ^ T2[(s2 >>> 8) & 255] ^ T3[s3 & 255] ^ roundKeys[52];
+          t1 = T0[s1 >>> 24] ^ T1[(s2 >>> 16) & 255] ^ T2[(s3 >>> 8) & 255] ^ T3[s0 & 255] ^ roundKeys[53];
+          t2 = T0[s2 >>> 24] ^ T1[(s3 >>> 16) & 255] ^ T2[(s0 >>> 8) & 255] ^ T3[s1 & 255] ^ roundKeys[54];
+          t3 = T0[s3 >>> 24] ^ T1[(s0 >>> 16) & 255] ^ T2[(s1 >>> 8) & 255] ^ T3[s2 & 255] ^ roundKeys[55];
+          indexKey = 56;
+        }
+        keystream[0] = ((S_BOX[t0 >>> 24] << 24) | (S_BOX[(t1 >>> 16) & 255] << 16) | (S_BOX[(t2 >>> 8) & 255] << 8) | S_BOX[t3 & 255]) ^ roundKeys[indexKey];
+        keystream[1] = ((S_BOX[t1 >>> 24] << 24) | (S_BOX[(t2 >>> 16) & 255] << 16) | (S_BOX[(t3 >>> 8) & 255] << 8) | S_BOX[t0 & 255]) ^ roundKeys[indexKey + 1];
+        keystream[2] = ((S_BOX[t2 >>> 24] << 24) | (S_BOX[(t3 >>> 16) & 255] << 16) | (S_BOX[(t0 >>> 8) & 255] << 8) | S_BOX[t1 & 255]) ^ roundKeys[indexKey + 2];
+        keystream[3] = ((S_BOX[t3 >>> 24] << 24) | (S_BOX[(t0 >>> 16) & 255] << 16) | (S_BOX[(t1 >>> 8) & 255] << 8) | S_BOX[t2 & 255]) ^ roundKeys[indexKey + 3];
+      }
+    }
+
+
+    function createHmac(key) {
+      const sha1 = createSha1();
+      const innerKey = new Uint8Array(SHA1_BLOCK_LENGTH);
+      const outerKey = new Uint8Array(SHA1_BLOCK_LENGTH);
+      if (key.length > SHA1_BLOCK_LENGTH) {
+        sha1.update(key, 0, key.length);
+        key = sha1.digest();
+      }
+      for (let indexByte = 0; indexByte < SHA1_BLOCK_LENGTH; indexByte++) {
+        const keyByte = indexByte < key.length ? key[indexByte] : 0;
+        innerKey[indexByte] = keyByte ^ HMAC_INNER_PADDING;
+        outerKey[indexByte] = keyByte ^ HMAC_OUTER_PADDING;
+      }
+      sha1.update(innerKey, 0, SHA1_BLOCK_LENGTH);
+      return {
+        update(data, offset, length) {
+          sha1.update(data, offset, length);
+        },
+        digest() {
+          const innerDigest = sha1.digest();
+          sha1.update(outerKey, 0, SHA1_BLOCK_LENGTH);
+          sha1.update(innerDigest, 0, SHA1_DIGEST_LENGTH);
+          const result = sha1.digest();
+          sha1.update(innerKey, 0, SHA1_BLOCK_LENGTH);
+          return result;
+        }
+      };
+    }
+
+    function createSha1() {
+      const state = new Int32Array(SHA1_INITIAL_STATE);
+      const schedule = new Int32Array(SHA1_SCHEDULE_LENGTH);
+      const block = new Uint8Array(SHA1_BLOCK_LENGTH);
+      const blockView = new DataView(block.buffer);
+      const lengthBytes = new Uint8Array(8);
+      let blockLength = 0;
+      let totalLength = 0;
+      return {
+        update,
+        digest
+      };
+
+      function update(data, offset, length) {
+        const end = offset + length;
+        totalLength += length;
+        if (blockLength) {
+          while (offset < end && blockLength < SHA1_BLOCK_LENGTH) {
+            block[blockLength++] = data[offset++];
+          }
+          if (blockLength == SHA1_BLOCK_LENGTH) {
+            compress(blockView, 0);
+            blockLength = 0;
+          }
+        }
+        if (offset + SHA1_BLOCK_LENGTH <= end) {
+          const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+          for (; offset + SHA1_BLOCK_LENGTH <= end; offset += SHA1_BLOCK_LENGTH) {
+            compress(view, offset);
+          }
+        }
+        while (offset < end) {
+          block[blockLength++] = data[offset++];
+        }
+      }
+
+      function digest() {
+        const bits = totalLength * 8;
+        const high = Math.floor(bits / 0x100000000);
+        const low = bits >>> 0;
+        update(SHA1_PADDING, 0, 1);
+        while (blockLength != SHA1_LENGTH_OFFSET) {
+          update(SHA1_ZERO, 0, 1);
+        }
+        lengthBytes[0] = high >>> 24;
+        lengthBytes[1] = high >>> 16;
+        lengthBytes[2] = high >>> 8;
+        lengthBytes[3] = high;
+        lengthBytes[4] = low >>> 24;
+        lengthBytes[5] = low >>> 16;
+        lengthBytes[6] = low >>> 8;
+        lengthBytes[7] = low;
+        update(lengthBytes, 0, 8);
+        const result = new Uint8Array(SHA1_DIGEST_LENGTH);
+        const resultView = new DataView(result.buffer);
+        for (let indexWord = 0; indexWord < state.length; indexWord++) {
+          resultView.setInt32(4 * indexWord, state[indexWord]);
+        }
+        state.set(SHA1_INITIAL_STATE);
+        blockLength = 0;
+        totalLength = 0;
+        return result;
+      }
+
+      function compress(view, offset) {
+        for (let index = 0; index < 16; index++) {
+          schedule[index] = view.getInt32(offset + 4 * index);
+        }
+        let a = state[0];
+        let b = state[1];
+        let c = state[2];
+        let d = state[3];
+        let e = state[4];
+        let t;
+        for (let index = 0; index < 15; index += 5) {
+          e = (((a << 5) | (a >>> 27)) + (((c ^ d) & b) ^ d) + e + 0x5A827999 + schedule[index]) | 0;
+          b = (b << 30) | (b >>> 2);
+          d = (((e << 5) | (e >>> 27)) + (((b ^ c) & a) ^ c) + d + 0x5A827999 + schedule[index + 1]) | 0;
+          a = (a << 30) | (a >>> 2);
+          c = (((d << 5) | (d >>> 27)) + (((a ^ b) & e) ^ b) + c + 0x5A827999 + schedule[index + 2]) | 0;
+          e = (e << 30) | (e >>> 2);
+          b = (((c << 5) | (c >>> 27)) + (((e ^ a) & d) ^ a) + b + 0x5A827999 + schedule[index + 3]) | 0;
+          d = (d << 30) | (d >>> 2);
+          a = (((b << 5) | (b >>> 27)) + (((d ^ e) & c) ^ e) + a + 0x5A827999 + schedule[index + 4]) | 0;
+          c = (c << 30) | (c >>> 2);
+        }
+        e = (((a << 5) | (a >>> 27)) + (((c ^ d) & b) ^ d) + e + 0x5A827999 + schedule[15]) | 0;
+        b = (b << 30) | (b >>> 2);
+        t = schedule[13] ^ schedule[8] ^ schedule[2] ^ schedule[0];
+        t = (t << 1) | (t >>> 31);
+        schedule[0] = t;
+        d = (((e << 5) | (e >>> 27)) + (((b ^ c) & a) ^ c) + d + 0x5A827999 + t) | 0;
+        a = (a << 30) | (a >>> 2);
+        t = schedule[14] ^ schedule[9] ^ schedule[3] ^ schedule[1];
+        t = (t << 1) | (t >>> 31);
+        schedule[1] = t;
+        c = (((d << 5) | (d >>> 27)) + (((a ^ b) & e) ^ b) + c + 0x5A827999 + t) | 0;
+        e = (e << 30) | (e >>> 2);
+        t = schedule[15] ^ schedule[10] ^ schedule[4] ^ schedule[2];
+        t = (t << 1) | (t >>> 31);
+        schedule[2] = t;
+        b = (((c << 5) | (c >>> 27)) + (((e ^ a) & d) ^ a) + b + 0x5A827999 + t) | 0;
+        d = (d << 30) | (d >>> 2);
+        t = schedule[0] ^ schedule[11] ^ schedule[5] ^ schedule[3];
+        t = (t << 1) | (t >>> 31);
+        schedule[3] = t;
+        a = (((b << 5) | (b >>> 27)) + (((d ^ e) & c) ^ e) + a + 0x5A827999 + t) | 0;
+        c = (c << 30) | (c >>> 2);
+        for (let index = 20; index < 40; index += 5) {
+          t = schedule[(index - 3) & 15] ^ schedule[(index - 8) & 15] ^ schedule[(index - 14) & 15] ^ schedule[(index) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index) & 15] = t;
+          e = (((a << 5) | (a >>> 27)) + (b ^ c ^ d) + e + 0x6ED9EBA1 + t) | 0;
+          b = (b << 30) | (b >>> 2);
+          t = schedule[(index - 2) & 15] ^ schedule[(index - 7) & 15] ^ schedule[(index - 13) & 15] ^ schedule[(index + 1) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 1) & 15] = t;
+          d = (((e << 5) | (e >>> 27)) + (a ^ b ^ c) + d + 0x6ED9EBA1 + t) | 0;
+          a = (a << 30) | (a >>> 2);
+          t = schedule[(index - 1) & 15] ^ schedule[(index - 6) & 15] ^ schedule[(index - 12) & 15] ^ schedule[(index + 2) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 2) & 15] = t;
+          c = (((d << 5) | (d >>> 27)) + (e ^ a ^ b) + c + 0x6ED9EBA1 + t) | 0;
+          e = (e << 30) | (e >>> 2);
+          t = schedule[(index) & 15] ^ schedule[(index - 5) & 15] ^ schedule[(index - 11) & 15] ^ schedule[(index + 3) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 3) & 15] = t;
+          b = (((c << 5) | (c >>> 27)) + (d ^ e ^ a) + b + 0x6ED9EBA1 + t) | 0;
+          d = (d << 30) | (d >>> 2);
+          t = schedule[(index + 1) & 15] ^ schedule[(index - 4) & 15] ^ schedule[(index - 10) & 15] ^ schedule[(index + 4) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 4) & 15] = t;
+          a = (((b << 5) | (b >>> 27)) + (c ^ d ^ e) + a + 0x6ED9EBA1 + t) | 0;
+          c = (c << 30) | (c >>> 2);
+        }
+        for (let index = 40; index < 60; index += 5) {
+          t = schedule[(index - 3) & 15] ^ schedule[(index - 8) & 15] ^ schedule[(index - 14) & 15] ^ schedule[(index) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index) & 15] = t;
+          e = (((a << 5) | (a >>> 27)) + ((b & c) | ((b | c) & d)) + e + 0x8F1BBCDC + t) | 0;
+          b = (b << 30) | (b >>> 2);
+          t = schedule[(index - 2) & 15] ^ schedule[(index - 7) & 15] ^ schedule[(index - 13) & 15] ^ schedule[(index + 1) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 1) & 15] = t;
+          d = (((e << 5) | (e >>> 27)) + ((a & b) | ((a | b) & c)) + d + 0x8F1BBCDC + t) | 0;
+          a = (a << 30) | (a >>> 2);
+          t = schedule[(index - 1) & 15] ^ schedule[(index - 6) & 15] ^ schedule[(index - 12) & 15] ^ schedule[(index + 2) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 2) & 15] = t;
+          c = (((d << 5) | (d >>> 27)) + ((e & a) | ((e | a) & b)) + c + 0x8F1BBCDC + t) | 0;
+          e = (e << 30) | (e >>> 2);
+          t = schedule[(index) & 15] ^ schedule[(index - 5) & 15] ^ schedule[(index - 11) & 15] ^ schedule[(index + 3) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 3) & 15] = t;
+          b = (((c << 5) | (c >>> 27)) + ((d & e) | ((d | e) & a)) + b + 0x8F1BBCDC + t) | 0;
+          d = (d << 30) | (d >>> 2);
+          t = schedule[(index + 1) & 15] ^ schedule[(index - 4) & 15] ^ schedule[(index - 10) & 15] ^ schedule[(index + 4) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 4) & 15] = t;
+          a = (((b << 5) | (b >>> 27)) + ((c & d) | ((c | d) & e)) + a + 0x8F1BBCDC + t) | 0;
+          c = (c << 30) | (c >>> 2);
+        }
+        for (let index = 60; index < 80; index += 5) {
+          t = schedule[(index - 3) & 15] ^ schedule[(index - 8) & 15] ^ schedule[(index - 14) & 15] ^ schedule[(index) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index) & 15] = t;
+          e = (((a << 5) | (a >>> 27)) + (b ^ c ^ d) + e + 0xCA62C1D6 + t) | 0;
+          b = (b << 30) | (b >>> 2);
+          t = schedule[(index - 2) & 15] ^ schedule[(index - 7) & 15] ^ schedule[(index - 13) & 15] ^ schedule[(index + 1) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 1) & 15] = t;
+          d = (((e << 5) | (e >>> 27)) + (a ^ b ^ c) + d + 0xCA62C1D6 + t) | 0;
+          a = (a << 30) | (a >>> 2);
+          t = schedule[(index - 1) & 15] ^ schedule[(index - 6) & 15] ^ schedule[(index - 12) & 15] ^ schedule[(index + 2) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 2) & 15] = t;
+          c = (((d << 5) | (d >>> 27)) + (e ^ a ^ b) + c + 0xCA62C1D6 + t) | 0;
+          e = (e << 30) | (e >>> 2);
+          t = schedule[(index) & 15] ^ schedule[(index - 5) & 15] ^ schedule[(index - 11) & 15] ^ schedule[(index + 3) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 3) & 15] = t;
+          b = (((c << 5) | (c >>> 27)) + (d ^ e ^ a) + b + 0xCA62C1D6 + t) | 0;
+          d = (d << 30) | (d >>> 2);
+          t = schedule[(index + 1) & 15] ^ schedule[(index - 4) & 15] ^ schedule[(index - 10) & 15] ^ schedule[(index + 4) & 15];
+          t = (t << 1) | (t >>> 31);
+          schedule[(index + 4) & 15] = t;
+          a = (((b << 5) | (b >>> 27)) + (c ^ d ^ e) + a + 0xCA62C1D6 + t) | 0;
+          c = (c << 30) | (c >>> 2);
+        }
+        state[0] = (state[0] + a) | 0;
+        state[1] = (state[1] + b) | 0;
+        state[2] = (state[2] + c) | 0;
+        state[3] = (state[3] + d) | 0;
+        state[4] = (state[4] + e) | 0;
+      }
+    }
+
+    function initTables() {
+      if (!tablesInitialized) {
+        let p = 1;
+        let q = 1;
+        do {
+          p = (p ^ (p << 1) ^ ((p & 0x80) ? 0x1b : 0)) & 255;
+          q = (q ^ (q << 1)) & 255;
+          q = (q ^ (q << 2)) & 255;
+          q = (q ^ (q << 4)) & 255;
+          if (q & 0x80) {
+            q ^= 0x09;
+          }
+          S_BOX[p] = (q ^ ((q << 1) | (q >> 7)) ^ ((q << 2) | (q >> 6)) ^ ((q << 3) | (q >> 5)) ^ ((q << 4) | (q >> 4)) ^ 0x63) & 255;
+        } while (p != 1);
+        S_BOX[0] = 0x63;
+        for (let index = 0; index < 256; index++) {
+          const s = S_BOX[index];
+          const s2 = multiplyByTwo(s);
+          const t = (s2 << 24) | (s << 16) | (s << 8) | (s2 ^ s);
+          T0[index] = t;
+          T1[index] = (t >>> 8) | (t << 24);
+          T2[index] = (t >>> 16) | (t << 16);
+          T3[index] = (t >>> 24) | (t << 8);
+        }
+        tablesInitialized = true;
+      }
+    }
+
+    function expandKey(key, roundKeys) {
+      const keyWords = key.length >> 2;
+      const rounds = keyWords + 6;
+      const total = 4 * (rounds + 1);
+      let roundConstant = 1;
+      for (let index = 0; index < keyWords; index++) {
+        roundKeys[index] = (key[4 * index] << 24) | (key[4 * index + 1] << 16) | (key[4 * index + 2] << 8) | key[4 * index + 3];
+      }
+      for (let index = keyWords; index < total; index++) {
+        let word = roundKeys[index - 1];
+        if (index % keyWords == 0) {
+          word = substituteWord((word << 8) | (word >>> 24)) ^ (roundConstant << 24);
+          roundConstant = multiplyByTwo(roundConstant);
+        } else if (keyWords > 6 && index % keyWords == 4) {
+          word = substituteWord(word);
+        }
+        roundKeys[index] = roundKeys[index - keyWords] ^ word;
+      }
+      return rounds;
+    }
+
+    function substituteWord(word) {
+      return (S_BOX[word >>> 24] << 24) | (S_BOX[(word >>> 16) & 255] << 16) | (S_BOX[(word >>> 8) & 255] << 8) | S_BOX[word & 255];
+    }
+
+    function swapBytes(value) {
+      return (value << 24) | ((value & 0xff00) << 8) | ((value >>> 8) & 0xff00) | (value >>> 24);
+    }
+
+    function multiplyByTwo(value) {
+      return ((value << 1) ^ ((value >> 7) * 0x1b)) & 255;
+    }
+
+    createZipAesEngine = createEngine;
+    return createZipAesEngine;
+  }
+
+  // WinZip AE-2: AES-256, stored (not deflated), with authentication instead of CRC.
+  const ZIP_AES_EXTRA = new Uint8Array([0x01, 0x99, 7, 0, 2, 0, 0x41, 0x45, 3, 0, 0]);
+  const ZIP_AES_OVERHEAD = 16 + 2 + 10; // Salt, password verifier, authentication tag.
+
+  async function encryptZipData(data, passwordKey, checkCanceled) {
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    let material;
+    try {
+      material = new Uint8Array(await globalThis.crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-1', salt, iterations: 1000 }, passwordKey, 66 * 8,
+      ));
+    } catch (_) {
+      throw new Error('ZIP_CRYPTO_UNAVAILABLE');
+    }
+    const verifier = material.slice(64);
+    const engine = zipAesEngine()(material.subarray(0, 32), material.subarray(32, 64));
+    material.fill(0);
+    // The fetched buffer is ours. Encrypt in place, yielding on AES block boundaries.
+    const chunkSize = 256 * 1024;
+    for (let start = 0; start < data.length; start += chunkSize) {
+      checkCanceled();
+      engine.process(data.subarray(start, start + chunkSize), false);
+      if (start + chunkSize < data.length) await sleep(0);
+    }
+    checkCanceled();
+    return [salt, verifier, data, engine.digest().subarray(0, 10)];
+  }
+
+  async function makeZip(files, password = '', checkCanceled = () => {}) {
     const encoder = new TextEncoder();
     const chunks = [];
     const central = [];
     let offset = 0;
+    let passwordKey = null;
+    if (password) {
+      const bytes = encoder.encode(password);
+      try {
+        passwordKey = await globalThis.crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveBits']);
+      } catch (_) {
+        throw new Error('ZIP_CRYPTO_UNAVAILABLE');
+      } finally {
+        bytes.fill(0);
+      }
+    }
+    const extra = passwordKey ? ZIP_AES_EXTRA : null;
+    const extraLength = extra?.length || 0;
+    const version = passwordKey ? 51 : 20;
+    const flags = passwordKey ? 0x801 : 0x800;
+    const method = passwordKey ? 99 : 0;
+    if (passwordKey && files.length >= 0xffff) throw new Error('ZIP_SIZE_LIMIT');
     const write16 = (view, at, value) => view.setUint16(at, value, true);
     const write32 = (view, at, value) => view.setUint32(at, value >>> 0, true);
     for (const file of files) {
+      checkCanceled();
       const name = encoder.encode(file.name);
       const data = new Uint8Array(file.data);
-      const local = new Uint8Array(30 + name.length);
+      const packedSize = data.length + (passwordKey ? ZIP_AES_OVERHEAD : 0);
+      if (passwordKey && (name.length > 0xffff || offset + 30 + name.length + extraLength + packedSize >= 0xffffffff)) {
+        throw new Error('ZIP_SIZE_LIMIT');
+      }
+      const local = new Uint8Array(30 + name.length + extraLength);
       const lv = new DataView(local.buffer);
-      write32(lv, 0, 0x04034b50); write16(lv, 4, 20); write16(lv, 6, 0x800); write16(lv, 8, 0);
-      const checksum = await crc32(data);
-      write16(lv, 10, 0); write16(lv, 12, 0); write32(lv, 14, checksum); write32(lv, 18, data.length);
-      write32(lv, 22, data.length); write16(lv, 26, name.length); write16(lv, 28, 0); local.set(name, 30);
-      chunks.push(local, data);
-      const entry = new Uint8Array(46 + name.length);
+      write32(lv, 0, 0x04034b50); write16(lv, 4, version); write16(lv, 6, flags); write16(lv, 8, method);
+      const checksum = passwordKey ? 0 : await crc32(data);
+      write16(lv, 10, 0); write16(lv, 12, 0); write32(lv, 14, checksum); write32(lv, 18, packedSize);
+      write32(lv, 22, data.length); write16(lv, 26, name.length); write16(lv, 28, extraLength); local.set(name, 30);
+      if (extra) local.set(extra, 30 + name.length);
+      if (passwordKey) chunks.push(local, ...await encryptZipData(data, passwordKey, checkCanceled));
+      else chunks.push(local, data);
+      const entry = new Uint8Array(46 + name.length + extraLength);
       const ev = new DataView(entry.buffer);
-      write32(ev, 0, 0x02014b50); write16(ev, 4, 20); write16(ev, 6, 20); write16(ev, 8, 0x800); write16(ev, 10, 0);
-      write16(ev, 12, 0); write16(ev, 14, 0); write32(ev, 16, checksum); write32(ev, 20, data.length); write32(ev, 24, data.length);
-      write16(ev, 28, name.length); write16(ev, 30, 0); write16(ev, 32, 0); write16(ev, 34, 0); write16(ev, 36, 0); write32(ev, 38, 0); write32(ev, 42, offset); entry.set(name, 46);
-      central.push(entry); offset += local.length + data.length;
+      write32(ev, 0, 0x02014b50); write16(ev, 4, version); write16(ev, 6, version); write16(ev, 8, flags); write16(ev, 10, method);
+      write16(ev, 12, 0); write16(ev, 14, 0); write32(ev, 16, checksum); write32(ev, 20, packedSize); write32(ev, 24, data.length);
+      write16(ev, 28, name.length); write16(ev, 30, extraLength); write16(ev, 32, 0); write16(ev, 34, 0); write16(ev, 36, 0); write32(ev, 38, 0); write32(ev, 42, offset); entry.set(name, 46);
+      if (extra) entry.set(extra, 46 + name.length);
+      central.push(entry); offset += local.length + packedSize;
     }
     const centralSize = central.reduce((sum, item) => sum + item.length, 0);
+    if (passwordKey && offset + centralSize + 22 >= 0xffffffff) throw new Error('ZIP_SIZE_LIMIT');
+    checkCanceled();
     const end = new Uint8Array(22); const ev = new DataView(end.buffer);
     write32(ev, 0, 0x06054b50); write16(ev, 8, files.length); write16(ev, 10, files.length); write32(ev, 12, centralSize); write32(ev, 16, offset);
     return new Blob(chunks.concat(central, end), { type: 'application/zip' });
@@ -5079,23 +5620,30 @@ function defaultTemplateFor(site) {
     return Array.from(groups.values()).map((group) => ({ ...group, item: group.members[0], name: group.label }));
   }
 
-  async function buildArchive(task, active) {
+  async function buildArchive(task, active, archiveSettings, password) {
     const files = [];
+    let canceled = false;
+    let request = null;
+    active.handle = { abort() { canceled = true; request?.abort(); } };
+    const checkCanceled = () => { if (canceled) throw new Error('USER_CANCELED'); };
     active.archiveBuilding = true;
     active.archiveDone = 0;
     active.archiveTotal = task.members.length;
     for (let i = 0; i < task.members.length; i += 1) {
+      checkCanceled();
       const item = task.members[i];
       active.name = `${task.name} — ${i + 1}/${task.members.length}`;
-      active.currentFile = buildInnerPath(item, settings);
+      active.currentFile = buildInnerPath(item, archiveSettings);
       active.fileLoaded = 0;
       active.fileTotal = item.size || 0;
       active.fileLastAt = Date.now();
       active.fileLastLoaded = 0;
-      log(t('msg_archive_fetch', { name: item.name || buildPath(item, settings), done: i + 1, total: task.members.length }));
-      const data = item.kind === 'text' || item.kind === 'link'
-        ? new TextEncoder().encode(`\ufeff${item.text || ''}`).buffer
-        : (await requestBinary(item.url, (event) => {
+      log(t('msg_archive_fetch', { name: item.name || buildPath(item, archiveSettings), done: i + 1, total: task.members.length }));
+      let data;
+      if (item.kind === 'text' || item.kind === 'link') {
+        data = new TextEncoder().encode(`\ufeff${item.text || ''}`).buffer;
+      } else {
+        request = requestBinary(item.url, (event) => {
           const now = Date.now();
           const elapsed = Math.max(now - active.fileLastAt, 1) / 1000;
           active.fileLoaded = event.loaded || 0;
@@ -5103,14 +5651,18 @@ function defaultTemplateFor(site) {
           active.speed = Math.max(0, active.fileLoaded - active.fileLastLoaded) / elapsed;
           active.fileLastAt = now;
           active.fileLastLoaded = active.fileLoaded;
-        }).promise);
-      files.push({ name: buildInnerPath(item, settings), data });
+        });
+        data = await request.promise;
+        request = null;
+      }
+      checkCanceled();
+      files.push({ name: active.currentFile, data });
       active.archiveDone = i + 1;
       await sleep(0);
     }
     if (!files.length) throw new Error(t('msg_archive_empty'));
     await sleep(0);
-    return makeZip(files);
+    return makeZip(files, password, checkCanceled);
   }
 
   function describeDownloadError(error) {
@@ -5123,6 +5675,8 @@ function defaultTemplateFor(site) {
       not_succeeded: t('err_not_succeeded'),
       timeout: t('err_timeout'),
       USER_CANCELED: t('err_user_canceled'),
+      ZIP_CRYPTO_UNAVAILABLE: t('err_zip_crypto'),
+      ZIP_SIZE_LIMIT: t('err_zip_size'),
       FILE_ACCESS_DENIED: t('err_file_access'),
       FILE_NO_SPACE: t('err_no_space'),
       FILE_NAME_TOO_LONG: t('err_name_long'),
@@ -5143,7 +5697,7 @@ function defaultTemplateFor(site) {
     const dl = state.dl;
     const item = task.item;
     const name = task.name || buildPath(item, settings);
-    const active = { task, name, loaded: 0, total: item.size || 0, handle: null, archiveUrl: '', archiveBuilding: archiveScope(settings.template) !== 'none', archiveDone: 0, archiveTotal: 0, currentFile: '', fileLoaded: 0, fileTotal: 0, speed: 0, lastAt: Date.now(), lastLoaded: 0 };
+    const active = { task, name, loaded: 0, total: item.size || 0, handle: null, archiveUrl: '', archiveBuilding: !!dl.archiveSettings, archiveDone: 0, archiveTotal: 0, currentFile: '', fileLoaded: 0, fileTotal: 0, speed: 0, lastAt: Date.now(), lastLoaded: 0 };
     dl.active.set(item.key, active);
     task.attempts += 1;
 
@@ -5157,7 +5711,7 @@ function defaultTemplateFor(site) {
         saveHistory();
       } else {
         const code = error && error.error;
-        const permanent = ['not_whitelisted', 'not_enabled', 'not_permitted', 'not_supported', 'USER_CANCELED', 'FILE_ACCESS_DENIED', 'FILE_NO_SPACE', 'FILE_NAME_TOO_LONG'].includes(code);
+        const permanent = ['not_whitelisted', 'not_enabled', 'not_permitted', 'not_supported', 'USER_CANCELED', 'FILE_ACCESS_DENIED', 'FILE_NO_SPACE', 'FILE_NAME_TOO_LONG', 'ZIP_CRYPTO_UNAVAILABLE', 'ZIP_SIZE_LIMIT'].includes(code);
         const retrying = !permanent && task.attempts < 3 && dl.running;
         const failure = recordTaskDiagnostic(dl.diagnostic, 'download.attempt_failed', { groupIndex: task.groupIndex, attempt: task.attempts, retrying, phase: active.archiveBuilding ? 'archive' : 'transfer', ...diagnosticError(diagnosticCause) });
         if (retrying) {
@@ -5172,8 +5726,7 @@ function defaultTemplateFor(site) {
     };
 
     try {
-      const archiveTask = archiveScope(settings.template) !== 'none';
-      const archivePromise = archiveTask ? buildArchive(task, active) : Promise.resolve(null);
+      const archivePromise = dl.archiveSettings ? buildArchive(task, active, dl.archiveSettings, dl.zipPassword) : Promise.resolve(null);
       archivePromise.then((archiveBlob) => {
         if (state.dl !== dl || !dl.active.has(item.key)) return;
         let url = (item.kind === 'text' || item.kind === 'link') ? textDataUrl(item.text) : item.url;
@@ -5230,6 +5783,7 @@ function defaultTemplateFor(site) {
     }
     dl.active.clear();
     dl.queue = [];
+    if (!dl.failed.length) dl.zipPassword = '';
     log(t('msg_stopped'), 'warn');
     setStatus(t('msg_status_stopped'));
     renderButtons();
@@ -5614,6 +6168,13 @@ function defaultTemplateFor(site) {
                   <div class="template-warning" id="fdl-template-warning" hidden></div>
                   <div class="vars" id="fdl-template-vars"></div>
                 </div>
+              </div>
+            </div>
+            <div class="row" id="fdl-zip-password-row" hidden>
+              <label class="label" for="fdl-zip-password">${escapeHtml(t('label_zip_password'))}</label>
+              <div>
+                <input class="input" id="fdl-zip-password" type="password" autocomplete="off" spellcheck="false" aria-describedby="fdl-zip-password-hint">
+                <div class="hint" id="fdl-zip-password-hint">${escapeHtml(t('hint_zip_password'))}</div>
               </div>
             </div>
             <div class="row">
@@ -6470,6 +7031,7 @@ function defaultTemplateFor(site) {
     ui.$('fdl-crawl').disabled = state.crawling || downloading;
     ui.$('fdl-crawl-stop').disabled = !state.crawling;
     ui.$('fdl-download').disabled = state.crawling || downloading || !state.filtered.items.length;
+    ui.$('fdl-zip-password').disabled = downloading;
     ui.$('fdl-pause').disabled = !downloading;
     ui.$('fdl-pause').textContent = dl && dl.paused ? t('btn_resume') : t('btn_pause');
     ui.$('fdl-stop').disabled = !downloading;
